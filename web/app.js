@@ -236,7 +236,13 @@
     ortu(yenidenSayac > 3 ? "yeniden_ts" : "yeniden", true, false);
     const d = await durumAl();
     if (bitti || (ws && ws.readyState <= 1)) return;
-    if (d && !d.giris) { location.reload(); return; }
+    // Oturum düştüyse eşleştirme ekranına dön; arka arkaya yenileme döngüsüne girme (en çok 30 sn'de bir).
+    if (d && !d.giris) {
+      const son = +sessionStorage.getItem("rcp.yenile") || 0;
+      if (Date.now() - son > 30000) { sessionStorage.setItem("rcp.yenile", String(Date.now())); location.reload(); }
+      else { bitti = true; ortu("kes_cikis", false, false); }
+      return;
+    }
     if (!d && yenidenSayac > 3) ortu("yeniden_ts", true, false);
     yenidenPlanla(Math.min(4000, 300 * yenidenSayac));
   }
@@ -316,8 +322,11 @@
   }
   // Uygulamaya dönüş: arka planda durmuş zamanlayıcıları bekleme, hemen yokla.
   // "Boşta kaldı" kesmesi arka plandayken geldiyse dönüşte kendiliğinden yeniden bağlan.
-  function geriDondu() {
-    if (document.visibilityState !== "visible") return;
+  // Yalnız uzak ekran açıkken: eşleştirme ekranında bağlanmaya çalışmak "giriş yok -> yenile" döngüsü yaratır.
+  let uzakta = false;
+  function geriDondu(e) {
+    if (!uzakta || document.visibilityState !== "visible") return;
+    if (e && e.type === "pageshow" && !e.persisted) return;
     if (bitti && bitisNedeni !== "bosta") return;
     if (bitti) { bitti = false; ortu(null); }
     if (ws && ws.readyState === 1) return canliMi();
@@ -591,6 +600,7 @@
 
   // ------------------------------------------------------------ başlangıç
   function uzakGoster() {
+    uzakta = true;
     $("#eslestir").hidden = true;
     $("#uzak").hidden = false;
     // Odaklanan bir öğe kapsayıcıyı kaydırmasın; görünüm her zaman 0,0'da kalır.
