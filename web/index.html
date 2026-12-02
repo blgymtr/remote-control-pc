@@ -44,6 +44,23 @@
     </form>
     <p class="not"><span class="kilit" aria-hidden="true"></span><span data-t="guvenlik_notu"></span></p>
   </div>
+  <div class="onay" id="qr-onay" role="alertdialog" aria-modal="true" aria-labelledby="qr-onay-baslik" aria-describedby="qr-onay-metin" hidden>
+    <div class="onay-ic">
+      <h2 id="qr-onay-baslik" data-t="qr_onay_baslik"></h2>
+      <p id="qr-onay-metin"></p>
+      <p class="onay-kod" id="qr-onay-kod"></p>
+      <p class="onay-adres"><span data-t="qr_onay_adres"></span> <strong id="qr-onay-adres"></strong></p>
+      <p class="onay-not" data-t="qr_onay_not"></p>
+      <div class="onay-dugmeler">
+        <button class="btn btn--secondary" id="qr-hayir" type="button" data-t="hayir"></button>
+        <button class="btn btn--primary" id="qr-evet" type="button" data-t="evet"></button>
+      </div>
+    </div>
+  </div>
+  <div class="eslestir-ic" id="iptal" hidden>
+    <h1 data-t="iptal_baslik"></h1>
+    <p class="alt" data-t="iptal_alt"></p>
+  </div>
 </main>
 
 <!-- Uzak ekran -->
@@ -58,8 +75,35 @@
     <button class="ust-dugme" id="sigdir" type="button" hidden data-t="yakinlik_sifirla"></button>
     <button class="ust-dugme ust-dugme--ikon" id="uzaklas" type="button" data-al="uzaklas">−</button>
     <button class="ust-dugme ust-dugme--ikon" id="yakinlas" type="button" data-al="yakinlas">+</button>
+    <button class="ust-dugme ust-dugme--ikon" id="d-ses" type="button" aria-pressed="false" data-al="ses_aktar">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path class="ses-dalga" d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.6 7.6 0 0 1 0 11"/><path class="ses-kapali" d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
+    </button>
     <button class="ust-dugme" id="dondur" type="button" data-t="dondur"></button>
   </header>
+
+  <div class="hizli" id="hizli" data-kontrol data-al="hizli">
+    <button class="hizli-dugme" type="button" data-hizli="parlak+" data-al="parlak_ac">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.6"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/></svg>
+    </button>
+    <button class="hizli-dugme" type="button" data-hizli="parlak-" data-al="parlak_kis">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.6"/><path d="M12 6v.8M12 17.2v.8M6 12h.8M17.2 12h.8M7.8 7.8l.5.5M15.7 15.7l.5.5M7.8 16.2l.5-.5M15.7 8.3l.5-.5"/></svg>
+    </button>
+    <span class="hizli-ayrac" aria-hidden="true"></span>
+    <button class="hizli-dugme" type="button" data-hizli="sol" data-al="sol_tik">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 3v7M6 10h6" /><path class="dolu" d="M12 3.2a5.8 5.8 0 0 0-5.8 5.8v1h5.8z"/></svg>
+    </button>
+    <button class="hizli-dugme" type="button" data-hizli="sag" data-al="sag_tik">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 3v7M12 10h6"/><path class="dolu" d="M12 3.2a5.8 5.8 0 0 1 5.8 5.8v1H12z"/></svg>
+    </button>
+    <span class="hizli-ayrac" aria-hidden="true"></span>
+    <button class="hizli-dugme" type="button" data-hizli="yukari" data-al="kaydir_yukari">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 14l6-6 6 6"/></svg>
+    </button>
+    <button class="hizli-dugme" type="button" data-hizli="asagi" data-al="kaydir_asagi">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10l6 6 6-6"/></svg>
+    </button>
+  </div>
+  <p class="bilgi-balon" id="balon" role="status" hidden></p>
 
   <nav class="arac" id="arac" data-al="kontroller">
     <button class="arac-dugme" id="d-klavye" type="button" data-kontrol>
@@ -77,6 +121,10 @@
     <button class="arac-dugme" id="d-tuslar" type="button" data-kontrol aria-expanded="false" aria-controls="p-tuslar">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7.5" height="7.5"/><rect x="13.5" y="3" width="7.5" height="7.5"/><rect x="3" y="13.5" width="7.5" height="7.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5"/></svg>
       <span data-t="kisayol"></span>
+    </button>
+    <button class="arac-dugme" id="d-dosya" type="button" data-kontrol aria-expanded="false" aria-controls="p-dosya">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M12 10.5v6.5M9.2 14.2 12 17l2.8-2.8"/></svg>
+      <span data-t="dosya"></span>
     </button>
     <button class="arac-dugme" id="d-ayar" type="button" aria-expanded="false" aria-controls="p-ayar">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
@@ -128,6 +176,24 @@
     </div>
   </div>
 
+  <div class="panel" id="p-dosya" hidden>
+    <div class="panel-bas"><span data-t="dosya"></span><button class="ust-dugme" type="button" data-kapat data-t="kapat"></button></div>
+    <p class="alan-etiket" data-t="dosya_gonder_baslik"></p>
+    <label class="btn btn--primary btn--tam dosya-sec">
+      <input type="file" id="dosya-girdi" multiple class="gorunmez">
+      <span data-t="dosya_sec"></span>
+    </label>
+    <div class="dosya-ilerleme" id="dosya-ilerleme" hidden><span id="dosya-cubuk"></span></div>
+    <p class="dosya-durum" id="dosya-durum" role="status" hidden></p>
+    <p class="alan-etiket dosya-al-baslik" data-t="dosya_al_baslik"></p>
+    <div class="dosya-kokler" id="dosya-kokler"></div>
+    <div class="dosya-yol">
+      <button class="ust-dugme ust-dugme--ikon" id="dosya-yukari" type="button" data-al="ust_klasor">↑</button>
+      <span class="dosya-yol-metin" id="dosya-yol"></span>
+    </div>
+    <ul class="dosya-liste" id="dosya-liste"></ul>
+  </div>
+
   <div class="panel" id="p-ayar" hidden>
     <div class="panel-bas"><span data-t="ayarlar"></span><button class="ust-dugme" type="button" data-kapat data-t="kapat"></button></div>
     <label class="alan">
@@ -145,6 +211,13 @@
         <option value="dusuk" data-t="kalite_dusuk"></option>
         <option value="orta" data-t="kalite_orta"></option>
         <option value="yuksek" data-t="kalite_yuksek"></option>
+      </select>
+    </label>
+    <label class="alan">
+      <span class="alan-etiket" data-t="ayar_yayin"></span>
+      <select id="s-yayin">
+        <option value="video" data-t="yayin_video"></option>
+        <option value="jpeg" data-t="yayin_jpeg"></option>
       </select>
     </label>
     <label class="alan">

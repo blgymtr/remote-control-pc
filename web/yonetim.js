@@ -5,9 +5,14 @@
   const olay = (o) => { const k = "y_olay_" + o; const s = T(k); return s === k ? o : s; };
   const alan = (a) => { const k = "y_alan_" + a; const s = T(k); return s === k ? a : s; };
 
+  // Panel oturumu: adresin # kısmında gelir, sekmenin belleğine alınır ve adresten silinir.
+  // Çerez kullanılmaz; jeton yalnız bu sayfanın isteklerinde X-Yonetim başlığıyla gider.
+  const gelen = new URLSearchParams(location.hash.slice(1)).get("o");
+  if (gelen) { sessionStorage.setItem("rcp.yonetim", gelen); history.replaceState(null, "", location.pathname); }
+  const jeton = sessionStorage.getItem("rcp.yonetim") || "";
   async function api(yol, govde) {
-    const r = await fetch(yol, govde === undefined ? { cache: "no-store" } : {
-      method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify(govde),
+    const r = await fetch(yol, govde === undefined ? { cache: "no-store", headers: { "X-Yonetim": jeton } } : {
+      method: "POST", cache: "no-store", headers: { "Content-Type": "application/json", "X-Yonetim": jeton }, body: JSON.stringify(govde),
     });
     if (r.status === 403) { document.body.textContent = T("y_oturum_gecersiz"); throw new Error("403"); }
     return r.json();
@@ -47,6 +52,7 @@
     if (yeniAdres) qrYaz();
     $("#ts-durum").textContent = T(!v.tailscale_kurulu ? "y_ts_kurulu_degil" : v.tailscale.length ? "y_ts_bagli" : "y_ts_oturumsuz");
     $("#ts-adres").textContent = v.tailscale.length ? v.tailscale.map((a) => "https://" + a).join(", ") : T("y_ts_adres_yok");
+    $("#pc-kod").textContent = v.pc ? `${v.pc.kod} · ${v.pc.ad}` : "—";
     $("#eslestirme").checked = v.eslestirme_acik;
     $("#eslestirme-yazi").textContent = T(v.eslestirme_acik ? "y_acik" : "y_kapali");
     const simdi = Date.now() / 1000;

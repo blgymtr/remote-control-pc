@@ -34,15 +34,18 @@ def _simdi() -> int:
     return int(time.time())
 
 
+SISTEM32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+
+
 def _klasoru_hazirla() -> None:
-    yeni = not AYAR_KLASORU.exists()
     AYAR_KLASORU.mkdir(parents=True, exist_ok=True)
-    if yeni and os.name == "nt":
+    # Her açılışta: eski bir kurulumda klasör kalıtsal izinlerle kalmış olabilir.
+    if os.name == "nt":
         # Klasöre yalnızca bu Windows kullanıcısı erişebilsin.
         kullanici = os.environ.get("USERNAME", "")
         if kullanici:
             subprocess.run(
-                ["icacls", str(AYAR_KLASORU), "/inheritance:r", "/grant:r", f"{kullanici}:(OI)(CI)F"],
+                [str(SISTEM32 / "icacls.exe"), str(AYAR_KLASORU), "/inheritance:r", "/grant:r", f"{kullanici}:(OI)(CI)F"],
                 capture_output=True,
                 creationflags=0x08000000,
             )
@@ -72,6 +75,12 @@ class Depo:
         v.setdefault("eslestirme_acik", True)
         v.setdefault("izinli_tailscale_hesaplari", [])
         v.setdefault("bosta_kes_dk", 30)
+        # Bu bilgisayarın kalıcı kimlik kodu: telefon QR ile gelince gösterilir, yönetim panelindekiyle karşılaştırılır.
+        if "pc_kod" not in v:
+            ham = "".join(secrets.choice(ALFABE) for _ in range(6))
+            v["pc_kod"] = ham[:3] + "-" + ham[3:]
+            self.v = v
+            self.kaydet()
         return v
 
     def kaydet(self) -> None:
@@ -112,6 +121,35 @@ class Depo:
         if k:
             denetim("kod_silindi", etiket=k["etiket"], kid=kid)
         return bool(k)
+
+    def _kod_bul(self, ham: str) -> str | None:
+        s = kod_bicimle(ham)
+        if len(s) != 16 or any(c not in ALFABE for c in s):
+            return None
+        ozet = self._ozet(s)
+        bulunan = None
+        for kid, k in self.v["kodlar"].items():
+            if hmac.compare_digest(k["ozet"], ozet):
+                bulunan = kid
+        return bulunan
+
+    def kod_gecerli(self, ham: str) -> bool:
+        """Kodu kullanmadan geçerli mi diye bakar (QR onay ekranı için)."""
+        with _kilit:
+            self._temizle()
+            return self._kod_bul(ham) is not None
+
+    def kod_reddet(self, ham: str) -> bool:
+        """Telefonda "Hayır" denince kod yakılır: başka biri aynı QR'ı kullanamaz."""
+        with _kilit:
+            self._temizle()
+            kid = self._kod_bul(ham)
+            if kid is None:
+                return False
+            k = self.v["kodlar"].pop(kid)
+            self.kaydet()
+        denetim("kod_reddedildi", etiket=k["etiket"], kid=kid)
+        return True
 
     def kodu_kullan(self, ham: str, cihaz_adi: str, kaynak: str) -> tuple[str, dict] | None:
         """Kod geçerliyse yeni cihaz kaydı açar ve (cihaz anahtarı, cihaz) döner."""
@@ -236,8 +274,16 @@ class HizSiniri:
             lst.append(t)
             if len(lst) >= sinir:
                 _, kat = self.ceza.get(a, (0, 0))
-                self.ceza[a] = (t + 60 * (2 ** min(kat, 6)), kat + 1)  # 1 dk, 2 dk, ... 64 dk
+                # Kaynak başına 1 dk'dan 64 dk'ya katlanır. Genel kova en çok 8 dk: herkesi uzun süre
+                # kilitleyemez (80 bitlik kod için bu yine de kaba kuvveti imkânsız kılar).
+                ust = 6 if a != "*" else 3
+                self.ceza[a] = (t + 60 * (2 ** min(kat, ust)), kat + 1)
                 self.hatalar[a] = []
+
+    def genel_sifirla(self) -> None:
+        """Yönetici yeni kod üretince genel ceza kalkar: kilitlenmiş eşleştirme hemen açılır."""
+        self.ceza.pop("*", None)
+        self.hatalar.pop("*", None)
 
     def basari(self, kaynak: str) -> None:
         self.hatalar.pop(kaynak, None)

@@ -37,7 +37,16 @@
     return s.replace(/(.{4})(?=.)/g, "$1-");
   }
 
-  function eslestirmeGoster() {
+  // Telefonun adını tahmin eder (kullanıcı boş bırakırsa cihaz listesinde anlamlı görünsün).
+  function varsayilanCihazAdi() {
+    const ua = navigator.userAgent;
+    if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "iPad";
+    if (/iPhone/.test(ua)) return "iPhone";
+    if (/Android/.test(ua)) return "Android";
+    return "Tarayıcı";
+  }
+
+  function eslestirmeGoster(d) {
     $("#uzak").hidden = true;
     $("#eslestir").hidden = false;
     $("#dil-degistir").addEventListener("click", () => dilSec(DIL === "tr" ? "en" : "tr"));
@@ -50,8 +59,7 @@
     const qrKod = new URLSearchParams(location.hash.slice(1)).get("k");
     if (qrKod) {
       history.replaceState(null, "", location.pathname + location.search);
-      kod.value = kodBicimle(qrKod);
-      $("#cihaz").focus();
+      qrOnayla(kodBicimle(qrKod));
     }
     $("#eslestir-form").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -76,6 +84,55 @@
     });
   }
 
+  // QR ile gelen kişiye hangi bilgisayara bağlandığı sorulur; kod, yönetim panelindeki kodla karşılaştırılır.
+  // Hayır: kod hiç kullanılmaz, tarayıcıda hiçbir şey kalmaz, sayfa iptal ekranında kapanır.
+  // Evet: kod doğrulanır ve bağlantı kurulur.
+  async function kodIstegi(yol, kodMetni) {
+    try {
+      const r = await fetch(yol, {
+        method: "POST", credentials: "same-origin", cache: "no-store",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kod: kodMetni.replace(/-/g, "") }),
+      });
+      return { ok: r.ok, v: await r.json().catch(() => ({})) };
+    } catch { return { ok: false, v: { hata: "ag" } }; }
+  }
+  async function qrOnayla(kodMetni) {
+    // Önce kod sunucuda (kullanılmadan) doğrulanır; PC adı ve kimlik kodu yalnız geçerli koda verilir.
+    const k = await kodIstegi("/api/kod-kontrol", kodMetni);
+    if (!k.ok) {
+      $("#kod").value = kodMetni;
+      if (k.v.hata === "bekle") hataYaz("hata_bekle", { sn: k.v.sn });
+      else hataYaz(k.v.hata === "kapali" ? "hata_kapali" : k.v.hata === "ag" ? "hata_ag" : "hata_gecersiz");
+      return;
+    }
+    const pc = k.v.pc;
+    const kutu = $("#qr-onay");
+    $("#qr-onay-metin").textContent = T("qr_onay_metin", { ad: pc.ad });
+    $("#qr-onay-kod").textContent = pc.kod;
+    $("#qr-onay-adres").textContent = location.host;
+    kutu.hidden = false;
+    const evet = $("#qr-evet"), hayir = $("#qr-hayir");
+    evet.focus();
+    hayir.onclick = () => {
+      kutu.hidden = true;
+      // Kod yakılır: bu QR'ı (fotoğrafı çekilmiş olsa bile) başka kimse kullanamaz.
+      kodIstegi("/api/kod-reddet", kodMetni);
+      $("#kod").value = "";
+      $(".eslestir-ic").hidden = true;
+      $("#iptal").hidden = false;
+      try { sessionStorage.clear(); } catch {}
+      // Ana ekrana eklenmiş uygulamada kapatma çalışmaz; o zaman iptal ekranı kalır.
+      setTimeout(() => { try { window.close(); } catch {} }, 600);
+    };
+    evet.onclick = () => {
+      kutu.hidden = true;
+      $("#kod").value = kodMetni;
+      const ad = $("#cihaz");
+      if (!ad.value.trim()) ad.value = varsayilanCihazAdi();
+      $("#eslestir-form").requestSubmit();
+    };
+  }
+
   // ------------------------------------------------------------ uzak ekran durumu
   const ayar = {
     mod: localStorage.getItem("rcp.mod") || "fare",
@@ -83,6 +140,7 @@
     kalite: localStorage.getItem("rcp.kalite") || "oto",
     ekran: parseInt(localStorage.getItem("rcp.ekran") || "1", 10),
     don: localStorage.getItem("rcp.don") === "1",
+    yayin: localStorage.getItem("rcp.yayin") || "video",
   };
   const S = {
     fg: 0, fy: 0, mg: 1, my: 1,       // kare boyutu ve fiziksel ekran boyutu
@@ -174,6 +232,106 @@
   }
 
   // ------------------------------------------------------------ kare çözme
+  function boyutUygula(fg, fy) {
+    if (fg === S.fg && fy === S.fy) return;
+    // İlk karede görünüm sıfırlanır; sonraki boyut değişimlerinde (otomatik kalite) yakınlaştırma korunur.
+    const ilk = !S.fg, k = ilk ? 1 : fg / S.fg;
+    if (!ilk && S.cx >= 0) { S.cx *= k; S.cy *= k; }
+    kare.width = fg; kare.height = fy; S.fg = fg; S.fy = fy;
+    if (ilk) S.zoom = 1;
+    sinirla();
+  }
+  function imlecUygula(cx, cy) {
+    // Kareler yolda gecikir; son yerel hareketten sonra bir gidiş-dönüş süresi geçmeden eski imleç konumu
+    // yerel tahminin üstüne yazılırsa imleç geri zıplar.
+    if (performance.now() - S.yerelT > Math.max(250, S.gecikme * 2 + 200)) { S.cx = cx; S.cy = cy; }
+  }
+
+  // ---- H.264 (WebCodecs). Desteklenmezse ya da art arda hata verirse JPEG'e dönülür.
+  const VID = { destek: false, coz: null, kodek: "", g: 0, y: 0, anahtarBekle: true, hata: 0, istendi: 0, ts: 0 };
+  async function videoDestegi() {
+    if (typeof VideoDecoder !== "function" || typeof EncodedVideoChunk !== "function") return false;
+    try {
+      const r = await VideoDecoder.isConfigSupported({ codec: "avc1.42e01f", optimizeForLatency: true });
+      return !!r.supported;
+    } catch { return false; }
+  }
+  const videoIste = () => VID.destek && ayar.yayin === "video";
+  function spsKodek(u8) {
+    // Annex-B içinde SPS'i (NAL 7) bul: profil, kısıt ve seviye baytları kodek dizgesini verir.
+    const h = (x) => x.toString(16).padStart(2, "0");
+    for (let i = 0; i + 6 < u8.length; i++) {
+      if (u8[i] === 0 && u8[i + 1] === 0 && u8[i + 2] === 1) {
+        if ((u8[i + 3] & 31) === 7) return "avc1." + h(u8[i + 4]) + h(u8[i + 5]) + h(u8[i + 6]);
+        i += 2;
+      }
+    }
+    return null;
+  }
+  function anahtarIste() {
+    const n = performance.now();
+    if (n - VID.istendi > 400) { VID.istendi = n; gonder({ t: "yenile" }); }
+  }
+  function videoSifirla() {
+    if (VID.coz) { try { VID.coz.close(); } catch {} }
+    VID.coz = null; VID.anahtarBekle = true;
+  }
+  function videoHata() {
+    videoSifirla();
+    VID.hata++;
+    if (VID.hata >= 2) {
+      // Bu telefonda video çözülemiyor: bundan sonra resim aktarımı (ayarlardan geri açılabilir).
+      ayar.yayin = "jpeg"; localStorage.setItem("rcp.yayin", "jpeg");
+      $("#s-yayin").value = "jpeg";
+      balon(T("yayin_dustu"), 4000);
+      ayarGonder();
+    }
+    anahtarIste();
+  }
+  function videoKur(kodek, g, y) {
+    videoSifirla();
+    VID.kodek = kodek; VID.g = g; VID.y = y;
+    VID.coz = new VideoDecoder({
+      output: (f) => {
+        VID.hata = 0;
+        if (kare.width === VID.g && kare.height === VID.y) kctx.drawImage(f, 0, 0, kare.width, kare.height);
+        f.close();
+        S.kirli = true;
+      },
+      error: () => { setTimeout(videoHata, 0); },
+    });
+    VID.coz.configure({ codec: kodek, codedWidth: g, codedHeight: y, optimizeForLatency: true });
+  }
+  function videoIsle(buf) {
+    // Onay (ack) hemen gider: sunucu yalnız ağ süresini ölçer, çözme süresi kaliteyi düşürmez.
+    gonder({ t: "ack" });
+    const dv = new DataView(buf);
+    const anahtar = (dv.getUint8(1) & 1) === 1, fg = dv.getUint16(2, true), fy = dv.getUint16(4, true);
+    const cx = dv.getInt32(6, true), cy = dv.getInt32(10, true);
+    S.mg = dv.getUint16(14, true) || 1; S.my = dv.getUint16(16, true) || 1;
+    boyutUygula(fg, fy);
+    imlecUygula(cx, cy);
+    S.kirli = true;
+    if (buf.byteLength <= 18) return; // yalnız imleç
+    const veri = new Uint8Array(buf, 18);
+    if (anahtar) {
+      const kodek = spsKodek(veri) || VID.kodek || "avc1.42e01f";
+      if (!VID.coz || VID.coz.state === "closed" || kodek !== VID.kodek || fg !== VID.g || fy !== VID.y) {
+        try { videoKur(kodek, fg, fy); } catch { return videoHata(); }
+      }
+      VID.anahtarBekle = false;
+    } else if (VID.anahtarBekle || !VID.coz || VID.coz.state !== "configured") {
+      return anahtarIste(); // anahtar kare gelmeden fark karesi çözülemez
+    }
+    // Çözücü geride kalırsa (arka plandan dönüş) biriktirme: yeni anahtar kareyle baştan başla.
+    if (!anahtar && VID.coz.decodeQueueSize > 8) { videoSifirla(); return anahtarIste(); }
+    try {
+      VID.ts += 33333;
+      VID.coz.decode(new EncodedVideoChunk({ type: anahtar ? "key" : "delta", timestamp: VID.ts, data: veri }));
+    } catch { videoHata(); }
+  }
+
+  // ---- JPEG parçaları
   async function kareIsle(buf) {
     try {
       const dv = new DataView(buf);
@@ -181,14 +339,8 @@
       const n = dv.getUint16(1, true), fg = dv.getUint16(3, true), fy = dv.getUint16(5, true);
       const cx = dv.getInt32(7, true), cy = dv.getInt32(11, true);
       S.mg = dv.getUint16(15, true) || 1; S.my = dv.getUint16(17, true) || 1;
-      if (fg !== S.fg || fy !== S.fy) {
-        // İlk karede görünüm sıfırlanır; sonraki boyut değişimlerinde (otomatik kalite) yakınlaştırma korunur.
-        const ilk = !S.fg, k = ilk ? 1 : fg / S.fg;
-        if (!ilk && S.cx >= 0) { S.cx *= k; S.cy *= k; }
-        kare.width = fg; kare.height = fy; S.fg = fg; S.fy = fy;
-        if (ilk) S.zoom = 1;
-        sinirla();
-      }
+      if (VID.coz) videoSifirla(); // videodan resme geçildi
+      boyutUygula(fg, fy);
       let o = 19;
       const isler = [];
       for (let i = 0; i < n; i++) {
@@ -199,9 +351,7 @@
       }
       const parcalar = await Promise.all(isler);
       for (const p of parcalar) { kctx.drawImage(p.b, p.x, p.y); p.b.close && p.b.close(); }
-      // Kareler yolda gecikir; son yerel hareketten sonra bir gidiş-dönüş süresi geçmeden eski imleç konumu
-      // yerel tahminin üstüne yazılırsa imleç geri zıplar.
-      if (performance.now() - S.yerelT > Math.max(250, S.gecikme * 2 + 200)) { S.cx = cx; S.cy = cy; }
+      imlecUygula(cx, cy);
       S.kirli = true;
     } catch (e) { /* bozuk kare: atla */ }
     finally { gonder({ t: "ack" }); }
@@ -224,7 +374,7 @@
   }
   function ayarGonder() {
     const uzun = Math.max(S.VW, S.VH) * S.dpr;
-    gonder({ t: "ayar", ekran: ayar.ekran, kalite: ayar.kalite, g: Math.round(Math.max(uzun, 960)), y: Math.round(Math.max(uzun, 960)) });
+    gonder({ t: "ayar", ekran: ayar.ekran, kalite: ayar.kalite, g: Math.round(Math.max(uzun, 960)), y: Math.round(Math.max(uzun, 960)), video: videoIste() });
   }
   let yenidenT = null;
   function yenidenPlanla(ms) { clearTimeout(yenidenT); yenidenT = setTimeout(baglan, ms); }
@@ -275,7 +425,9 @@
     ws.onopen = () => {
       clearTimeout(acilisT);
       yenidenSayac = 0; ortu(null); sonPong = performance.now();
+      videoSifirla();
       ayarGonder(); gonder({ t: "yenile" });
+      if (SES.acik) sesIste(true); // yeniden bağlanınca ses kendiliğinden sürer
       clearInterval(pingT);
       pingT = setInterval(() => {
         gonder({ t: "ping", ts: performance.now() });
@@ -287,13 +439,18 @@
       if (typeof e.data !== "string") {
         S.bayt += e.data.byteLength;
         const buf = e.data;
-        kuyruk = kuyruk.then(() => kareIsle(buf));
+        const tur = new Uint8Array(buf, 0, 1)[0];
+        if (tur === 86) videoIsle(buf);        // 'V' sıralı çözülür, hemen
+        else if (tur === 65) sesIsle(buf);     // 'A' ses, onay beklemez
+        else kuyruk = kuyruk.then(() => kareIsle(buf));
         return;
       }
       let m; try { m = JSON.parse(e.data); } catch { return; }
       if (m.t === "pong") { sonPong = performance.now(); S.gecikme = performance.now() - m.ts; ustYaz(); }
       else if (m.t === "bilgi") bilgiIsle(m);
       else if (m.t === "uyari") ortu(String(m.k), false, false);
+      else if (m.t === "ses") sesDurum(m);
+      else if (m.t === "parlaklik") balon(m.v == null ? T("parlaklik_yok") : T("parlaklik", { v: m.v }), m.v == null ? 3500 : 1200);
       else if (m.t === "kes") { bitti = true; bitisNedeni = m.neden; ortu("kes_" + m.neden, false, m.neden !== "iptal" && m.neden !== "cikis"); }
     };
     ws.onclose = () => { if (ws === bu) { clearTimeout(acilisT); ws = null; kapandi(); } };
@@ -302,6 +459,7 @@
     S.rol = m.rol;
     $("#izle-rozet").hidden = m.rol === "tam";
     $$("[data-kontrol]").forEach((b) => { b.hidden = m.rol !== "tam"; });
+    if (m.rol !== "tam" && !$("#p-dosya").hidden) panelleriKapat();
     const sec = $("#s-ekran");
     sec.innerHTML = "";
     for (const e of m.ekranlar) {
@@ -380,6 +538,11 @@
   // ------------------------------------------------------------ dokunma hareketleri
   let g = null;
   const merkez = (t) => { const a = nokta(t[0]), b = nokta(t[1]); return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; };
+  const merkezN = (t) => {
+    let x = 0, y = 0;
+    for (let i = 0; i < t.length; i++) { const [a, b] = nokta(t[i]); x += a; y += b; }
+    return [x / t.length, y / t.length];
+  };
   function yakinlastir(kat, mx = S.VW / 2, my = S.VH / 2) {
     const eskiS = olcek(), fx = (mx - S.ox) / eskiS, fy = (my - S.oy) / eskiS;
     S.zoom = Math.min(6, Math.max(1, S.zoom * kat));
@@ -392,6 +555,7 @@
   function arayuzGizle(gizle) {
     $("#ust").classList.toggle("gizli", gizle);
     $("#arac").classList.toggle("gizli", gizle);
+    $("#hizli").classList.toggle("gizli", gizle);
   }
 
   gorunum.addEventListener("touchstart", (e) => {
@@ -416,8 +580,9 @@
       const [mx, my] = merkez(t);
       g = { tip: "iki", t0: simdi, m0: [mx, my], mSon: [mx, my], d0: uzaklik(t), dSon: uzaklik(t), z0: S.zoom, tur: null };
     } else if (t.length >= 3) {
-      if (g) clearTimeout(g.uzun);
-      g = { tip: "uc", t0: simdi };
+      if (g) { clearTimeout(g.uzun); if (g.surukle) tikla("sol", "birak"); }
+      const m3 = merkezN(t);
+      g = { tip: "uc", t0: simdi, m0: m3, yapildi: false };
     }
   }, { passive: false });
 
@@ -460,6 +625,17 @@
         S.ox += mx - g.mSon[0]; S.oy += my - g.mSon[1]; sinirla(); S.kirli = true;
       }
       g.mSon = [mx, my]; g.dSon = d;
+    } else if (g.tip === "uc" && t.length >= 3 && !g.yapildi && kontrolVar()) {
+      // Üç parmak: sağa Alt+Tab (sonraki pencere), sola Alt+Shift+Tab (önceki), yukarı Win+Tab (tüm pencereler).
+      const [mx, my] = merkezN(t), dx = mx - g.m0[0], dy = my - g.m0[1], esik = 48;
+      let kombo = null;
+      if (Math.abs(dx) > esik && Math.abs(dx) > Math.abs(dy) * 1.3) kombo = dx > 0 ? ["tab", ["alt"]] : ["tab", ["alt", "shift"]];
+      else if (dy < -esik && Math.abs(dy) > Math.abs(dx) * 1.3) kombo = ["tab", ["win"]];
+      if (kombo) {
+        g.yapildi = true;
+        gonder({ t: "tus", k: kombo[0], ek: kombo[1] });
+        if (navigator.vibrate) navigator.vibrate(12);
+      }
     }
   }, { passive: false });
 
@@ -485,7 +661,7 @@
         g = null;
       }
     } else if (g.tip === "uc") {
-      if (kalan === 0) { if (sure < 400) arayuzGizle(!$("#arac").classList.contains("gizli")); g = null; }
+      if (kalan === 0) { if (!g.yapildi && sure < 400) arayuzGizle(!$("#arac").classList.contains("gizli")); g = null; }
     }
   }
   gorunum.addEventListener("touchend", dokunmaBitti, { passive: false });
@@ -546,6 +722,7 @@
     $$(".panel").forEach((p) => { p.hidden = true; });
     $("#d-tuslar").setAttribute("aria-expanded", "false");
     $("#d-ayar").setAttribute("aria-expanded", "false");
+    $("#d-dosya").setAttribute("aria-expanded", "false");
   }
   function panelAc(id, dugme) {
     const acik = !$(id).hidden;
@@ -563,6 +740,17 @@
     $("#d-sag").addEventListener("click", () => tikla("sag", "tik"));
     $("#d-tuslar").addEventListener("click", (e) => panelAc("#p-tuslar", e.currentTarget));
     $("#d-ayar").addEventListener("click", (e) => panelAc("#p-ayar", e.currentTarget));
+    $("#d-dosya").addEventListener("click", (e) => { panelAc("#p-dosya", e.currentTarget); if (!$("#p-dosya").hidden) dosyaAc(); });
+    dosyaKur();
+    hizliKur();
+    $("#d-ses").addEventListener("click", sesDugme);
+    const yay = $("#s-yayin");
+    yay.value = ayar.yayin;
+    yay.querySelector('[value="video"]').disabled = !VID.destek;
+    yay.addEventListener("change", () => {
+      ayar.yayin = yay.value; localStorage.setItem("rcp.yayin", ayar.yayin);
+      VID.hata = 0; videoSifirla(); ayarGonder(); gonder({ t: "yenile" });
+    });
     $$("[data-kapat]").forEach((b) => b.addEventListener("click", panelleriKapat));
     $("#sigdir").addEventListener("click", () => { S.zoom = 1; sinirla(); S.kirli = true; });
     const odak = () => (ayar.mod === "fare" && S.cx >= 0 ? [S.ox + S.cx * olcek(), S.oy + S.cy * olcek()] : [S.VW / 2, S.VH / 2]);
@@ -607,8 +795,242 @@
     modYaz();
   }
 
+  // ------------------------------------------------------------ bilgi balonu
+  let balonT = null;
+  function balon(metin, ms = 1500) {
+    const b = $("#balon");
+    b.textContent = metin; b.hidden = false;
+    clearTimeout(balonT); balonT = setTimeout(() => { b.hidden = true; }, ms);
+  }
+
+  // ------------------------------------------------------------ hızlı düğmeler (yalnız tam rol)
+  function hizliKur() {
+    // Basılı tutunca kaydırma ve parlaklık tekrarlar; tek dokunuş bir adım.
+    const eylem = (ad) => {
+      if (!kontrolVar()) return;
+      gonder({ t: "canli" });
+      if (ad === "parlak+") gonder({ t: "parlaklik", d: 10 });
+      else if (ad === "parlak-") gonder({ t: "parlaklik", d: -10 });
+      else if (ad === "sol") { girdiBosalt(); tikla("sol", "tik"); }
+      else if (ad === "sag") { girdiBosalt(); tikla("sag", "tik"); }
+      else if (ad === "yukari") gonder({ t: "teker", dy: 240, dx: 0 });
+      else if (ad === "asagi") gonder({ t: "teker", dy: -240, dx: 0 });
+    };
+    $$("[data-hizli]").forEach((b) => {
+      const ad = b.dataset.hizli, tekrarli = ad === "yukari" || ad === "asagi" || ad.startsWith("parlak");
+      let zaman = null, aralik = null;
+      const bitir = () => { clearTimeout(zaman); clearInterval(aralik); zaman = aralik = null; };
+      b.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        bitir();
+        eylem(ad);
+        if (navigator.vibrate) navigator.vibrate(8);
+        if (tekrarli) zaman = setTimeout(() => { aralik = setInterval(() => eylem(ad), ad.startsWith("parlak") ? 450 : 110); }, 380);
+      });
+      ["pointerup", "pointercancel", "pointerleave"].forEach((o) => b.addEventListener(o, bitir));
+      b.addEventListener("contextmenu", (e) => e.preventDefault());
+    });
+  }
+
+  // ------------------------------------------------------------ PC sesi
+  // Opus (WebCodecs AudioDecoder) varsa onunla, yoksa (iOS 26 öncesi) 24 kHz PCM ile çalınır.
+  // Gelen parçalar küçük bir tamponla (≈80 ms) art arda zamanlanır; birikme 350 ms'yi geçerse atlanır.
+  const SES = { acik: false, istek: false, ctx: null, coz: null, bicim: "pcm", sonraki: 0, ts: 0 };
+  function sesBaglam() {
+    if (!SES.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      SES.ctx = new AC({ latencyHint: "interactive", sampleRate: 48000 });
+    }
+    // iOS: sessiz anahtarı açıkken de çalsın (medya gibi davran).
+    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {}
+    if (SES.ctx.state !== "running") SES.ctx.resume().catch(() => {});
+    return SES.ctx;
+  }
+  async function sesBicimi() {
+    if (typeof AudioDecoder !== "function") return "pcm";
+    try {
+      const r = await AudioDecoder.isConfigSupported({ codec: "opus", sampleRate: 48000, numberOfChannels: 2 });
+      return r.supported ? "opus" : "pcm";
+    } catch { return "pcm"; }
+  }
+  function sesCozKur() {
+    if (SES.coz) { try { SES.coz.close(); } catch {} SES.coz = null; }
+    if (SES.bicim !== "opus") return;
+    SES.coz = new AudioDecoder({
+      output: (a) => {
+        const n = a.numberOfFrames, k = a.numberOfChannels;
+        const b = SES.ctx.createBuffer(k, n, a.sampleRate);
+        for (let i = 0; i < k; i++) {
+          const d = new Float32Array(n);
+          a.copyTo(d, { planeIndex: i, format: "f32-planar" });
+          b.copyToChannel(d, i);
+        }
+        a.close();
+        sesCal(b);
+      },
+      error: () => { SES.coz = null; SES.bicim = "pcm"; if (SES.acik) sesIste(true); },
+    });
+    SES.coz.configure({ codec: "opus", sampleRate: 48000, numberOfChannels: 2 });
+  }
+  function sesCal(b) {
+    const c = SES.ctx;
+    if (!c || !SES.acik) return;
+    const simdi = c.currentTime;
+    if (SES.sonraki < simdi + 0.02 || SES.sonraki > simdi + 0.35) SES.sonraki = simdi + 0.08;
+    const k = c.createBufferSource();
+    k.buffer = b; k.connect(c.destination); k.start(SES.sonraki);
+    SES.sonraki += b.duration;
+  }
+  function sesIsle(buf) {
+    if (!SES.acik || !SES.ctx) return;
+    const u = new Uint8Array(buf), bicim = u[1];
+    if (bicim === 1 && SES.coz && SES.coz.state === "configured") {
+      SES.ts += 20000;
+      try { SES.coz.decode(new EncodedAudioChunk({ type: "key", timestamp: SES.ts, data: u.subarray(2) })); } catch {}
+    } else if (bicim === 2) {
+      const n = (buf.byteLength - 2) >> 1, dv = new DataView(buf, 2), b = SES.ctx.createBuffer(1, n, 24000), d = b.getChannelData(0);
+      for (let i = 0; i < n; i++) d[i] = dv.getInt16(i * 2, true) / 32768;
+      sesCal(b);
+    }
+  }
+  function sesIste(ac) { gonder(ac ? { t: "ses", acik: true, bicim: SES.bicim } : { t: "ses", acik: false }); }
+  async function sesDugme() {
+    const d = $("#d-ses");
+    if (SES.acik || SES.istek) {
+      SES.acik = SES.istek = false; sesIste(false);
+      if (SES.coz) { try { SES.coz.close(); } catch {} SES.coz = null; }
+      d.setAttribute("aria-pressed", "false"); d.classList.remove("bekliyor");
+      balon(T("ses_kapandi"));
+      return;
+    }
+    sesBaglam(); // dokunuşun içinde: iOS sesi yalnız kullanıcı hareketiyle başlatır
+    SES.bicim = await sesBicimi();
+    SES.istek = true; d.classList.add("bekliyor");
+    sesIste(true);
+  }
+  function sesDurum(m) {
+    const d = $("#d-ses");
+    d.classList.remove("bekliyor");
+    if (m.acik && SES.istek) {
+      SES.acik = true; SES.istek = false; SES.sonraki = 0;
+      sesCozKur();
+      d.setAttribute("aria-pressed", "true");
+      balon(T("ses_acik"));
+    } else if (!m.acik) {
+      if (m.k) balon(T("ses_yok"), 3000);
+      if (m.k || !SES.acik) { SES.acik = SES.istek = false; d.setAttribute("aria-pressed", "false"); }
+    }
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && SES.acik && SES.ctx && SES.ctx.state !== "running") SES.ctx.resume().catch(() => {});
+  });
+
+  // ------------------------------------------------------------ dosya aktarımı (yalnız tam rol)
+  const DOSYA = { yol: "", kokler: null };
+  const boyYaz = (b) => (b < 1024 ? b + " B" : b < 1048576 ? (b / 1024).toFixed(0) + " KB" : b < 1073741824 ? (b / 1048576).toFixed(1) + " MB" : (b / 1073741824).toFixed(2) + " GB");
+  function dosyaDurum(metin, hata = false) {
+    const el = $("#dosya-durum");
+    el.hidden = !metin; el.textContent = metin || ""; el.classList.toggle("hata", hata);
+  }
+  function dosyaGonder(f) {
+    // XMLHttpRequest: yükleme ilerlemesi yalnız onunla izlenebilir. Ad başlıkta (URL'de değil) gider.
+    return new Promise((tamam) => {
+      const x = new XMLHttpRequest();
+      x.open("POST", "/api/dosya/yukle");
+      x.withCredentials = true;
+      x.setRequestHeader("Content-Type", "application/octet-stream");
+      x.setRequestHeader("X-Dosya-Adi", encodeURIComponent(f.name));
+      const cubuk = $("#dosya-cubuk");
+      $("#dosya-ilerleme").hidden = false;
+      x.upload.onprogress = (e) => {
+        if (!e.lengthComputable) return;
+        const y = Math.floor((e.loaded / e.total) * 100);
+        cubuk.style.width = y + "%";
+        dosyaDurum(T("dosya_gidiyor", { ad: f.name, y }));
+        gonder({ t: "canli" });
+      };
+      x.onload = () => {
+        let v = {}; try { v = JSON.parse(x.responseText); } catch {}
+        if (x.status === 200 && v.ok) { dosyaDurum(T("dosya_gitti", { ad: v.ad || f.name })); tamam(true); return; }
+        const neden = { buyuk: "dh_buyuk", yer: "dh_yer", mesgul: "dh_mesgul" }[v.hata] || "dh_diger";
+        dosyaDurum(T("dosya_hata", { ad: f.name, neden: T(neden) }), true); tamam(false);
+      };
+      x.onerror = x.onabort = () => { dosyaDurum(T("dosya_hata", { ad: f.name, neden: T("dh_ag") }), true); tamam(false); };
+      x.send(f);
+    }).finally(() => { $("#dosya-ilerleme").hidden = true; $("#dosya-cubuk").style.width = "0"; });
+  }
+  async function dosyaListe(yol) {
+    const liste = $("#dosya-liste");
+    let v = null;
+    try {
+      const r = await fetch("/api/dosya/liste?yol=" + encodeURIComponent(yol), { credentials: "same-origin", cache: "no-store" });
+      v = await r.json(); if (!r.ok) v = null;
+    } catch {}
+    liste.textContent = "";
+    if (!v) { const li = document.createElement("li"); li.className = "bos"; li.textContent = T("klasor_hata"); liste.appendChild(li); return; }
+    DOSYA.yol = v.yol;
+    $("#dosya-yol").textContent = "\u200e" + v.yol;
+    $("#dosya-yukari").disabled = !v.ust;
+    $("#dosya-yukari").dataset.yol = v.ust;
+    for (const o of v.ogeler) {
+      const li = document.createElement("li");
+      const tam = v.yol.replace(/\\$/, "") + "\\" + o.ad;
+      let el;
+      if (o.k) {
+        el = document.createElement("button"); el.type = "button";
+        el.addEventListener("click", () => dosyaListe(tam));
+      } else {
+        // Doğrudan bağlantı: büyük dosya da belleğe alınmadan iner (iOS indirme sayfası açar).
+        el = document.createElement("a");
+        el.href = "/api/dosya/indir?yol=" + encodeURIComponent(tam);
+        el.setAttribute("download", o.ad);
+      }
+      const isaret = document.createElement("span"); isaret.className = "dosya-isaret"; isaret.textContent = o.k ? "›" : "↓";
+      const ad = document.createElement("span"); ad.className = "dosya-ad"; ad.textContent = o.ad;
+      el.append(isaret, ad);
+      if (!o.k) { const b = document.createElement("span"); b.className = "dosya-boy"; b.textContent = boyYaz(o.b); el.appendChild(b); }
+      li.appendChild(el); liste.appendChild(li);
+    }
+    if (!v.ogeler.length) { const li = document.createElement("li"); li.className = "bos"; li.textContent = T("klasor_bos"); liste.appendChild(li); }
+    if (v.kesik) { const li = document.createElement("li"); li.className = "bos"; li.textContent = T("klasor_kesik"); liste.appendChild(li); }
+  }
+  async function dosyaAc() {
+    if (!DOSYA.kokler) {
+      try {
+        const r = await fetch("/api/dosya/kokler", { credentials: "same-origin", cache: "no-store" });
+        if (r.ok) DOSYA.kokler = (await r.json()).kokler;
+      } catch {}
+      const kap = $("#dosya-kokler");
+      kap.textContent = "";
+      for (const k of DOSYA.kokler || []) {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "tus";
+        if (k.tur === "kisa") b.dataset.t = "kok_" + k.ad;
+        b.textContent = k.tur === "kisa" ? T("kok_" + k.ad) : k.ad;
+        b.addEventListener("click", () => dosyaListe(k.yol));
+        kap.appendChild(b);
+      }
+    }
+    if (!DOSYA.yol && DOSYA.kokler) {
+      const ind = DOSYA.kokler.find((k) => k.ad === "indirilenler");
+      if (ind) dosyaListe(ind.yol);
+    }
+  }
+  function dosyaKur() {
+    const girdi = $("#dosya-girdi");
+    girdi.addEventListener("change", async () => {
+      const dosyalar = Array.from(girdi.files || []);
+      girdi.value = "";
+      for (const f of dosyalar) { if (!(await dosyaGonder(f))) break; }
+      if (DOSYA.yol) dosyaListe(DOSYA.yol);
+    });
+    $("#dosya-yukari").addEventListener("click", (e) => { const y = e.currentTarget.dataset.yol; if (y) dosyaListe(y); });
+  }
+
   // ------------------------------------------------------------ başlangıç
-  function uzakGoster() {
+  async function uzakGoster() {
+    VID.destek = await videoDestegi();
+    if (!VID.destek && ayar.yayin === "video") ayar.yayin = "jpeg";
     uzakta = true;
     $("#eslestir").hidden = true;
     $("#uzak").hidden = false;
@@ -626,7 +1048,7 @@
     const d = await durumAl();
     if (d && d.giris && location.hash) history.replaceState(null, "", location.pathname + location.search);
     if (d && d.giris) uzakGoster();
-    else eslestirmeGoster();
+    else eslestirmeGoster(d);
   }
   let basladi = false;
   const ilk = () => { if (!basladi) { basladi = true; baslat(); } };

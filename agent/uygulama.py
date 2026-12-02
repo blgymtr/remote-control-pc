@@ -12,18 +12,19 @@ Kullanım:
 from __future__ import annotations
 
 import asyncio
+import base64
 import ctypes
 import json
 import os
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rcp  # noqa: E402
+from guvenlik import SISTEM32  # noqa: E402
 
 import pystray  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
@@ -144,7 +145,7 @@ def serve_hazirla() -> tuple[str, str | None]:
 
 def otomatik_acik() -> bool:
     try:
-        return subprocess.run(["schtasks", "/Query", "/TN", GOREV_ADI], capture_output=True, creationflags=GIZLI).returncode == 0
+        return subprocess.run([str(SISTEM32 / "schtasks.exe"), "/Query", "/TN", GOREV_ADI], capture_output=True, creationflags=GIZLI).returncode == 0
     except Exception:
         return False
 
@@ -174,13 +175,17 @@ def otomatik_degistir(ac: bool) -> None:
     bu yüzden kurmak ve kaldırmak bir kez Windows onayı (UAC) ister."""
     if not getattr(sys, "frozen", False):
         return
+    # Görev tanımı geçici dosyaya yazılmaz (yükseltilmiş süreç okumadan önce değiştirilebilirdi); doğrudan
+    # yönetici PowerShell'ine komut satırında gider. Programlar tam System32 yoluyla çağrılır (exe'nin yanına
+    # bırakılmış sahte schtasks.exe / powershell.exe çalışmaz).
     if ac:
-        dosya = Path(tempfile.gettempdir()) / "remotepc-gorev.xml"
-        dosya.write_text(_gorev_xml(sys.executable), encoding="utf-16")
-        arg = f'/Create /TN "{GOREV_ADI}" /XML "{dosya}" /F'
+        xml64 = base64.b64encode(_gorev_xml(sys.executable).encode("utf-16-le")).decode()
+        komut = (f"Register-ScheduledTask -TaskName '{GOREV_ADI}' -Force -Xml "
+                 f"([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('{xml64}'))) | Out-Null")
     else:
-        arg = f'/Delete /TN "{GOREV_ADI}" /F'
-    ctypes.windll.shell32.ShellExecuteW(None, "runas", "schtasks.exe", arg, None, 0)
+        komut = f"Unregister-ScheduledTask -TaskName '{GOREV_ADI}' -Confirm:$false"
+    ps = SISTEM32 / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    ctypes.windll.shell32.ShellExecuteW(None, "runas", str(ps), f'-NoProfile -NonInteractive -WindowStyle Hidden -Command "{komut}"', None, 0)
 
 
 # ---------------------------------------------------------------- simge
@@ -194,7 +199,7 @@ def simge(bagli: bool) -> Image.Image:
 
 
 def kopyala(metin: str) -> None:
-    subprocess.run(["clip"], input=metin.encode("utf-16-le"), creationflags=GIZLI)
+    subprocess.run([str(SISTEM32 / "clip.exe")], input=metin.encode("utf-16-le"), creationflags=GIZLI)
 
 
 # ---------------------------------------------------------------- ana akış

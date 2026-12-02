@@ -3,3 +3,10 @@ mss>=9
 numpy>=1.26
 pillow>=10
 pystray>=0.19
+# H.264 video yayını (yoksa JPEG'e döner)
+av==19.0.1
+dxcam==0.3.0
+# PC sesini telefona aktarma (WASAPI loopback)
+PyAudioWPatch==0.2.12.9
+# Ekran parlaklığı (dizüstü panel WMI + harici monitör DDC/CI)
+screen-brightness-control==0.27.2

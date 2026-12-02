@@ -100,7 +100,7 @@ input:focus, select:focus { border-color: var(--accent); }
 .arac.gizli { transform: translate(-50%, calc(100% + 24px)); opacity: 0; pointer-events: none; }
 .arac-dugme {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
-  min-width: 62px; min-height: 52px; padding: 6px 8px; background: transparent; border: 0; border-radius: var(--r);
+  min-width: 54px; min-height: 52px; padding: 6px 6px; background: transparent; border: 0; border-radius: var(--r);
   font: 500 11px/1 var(--font-text); color: var(--ink); cursor: pointer;
   transition: background-color var(--dur) var(--ease), transform 90ms var(--ease);
 }
@@ -138,6 +138,69 @@ output { color: var(--accent); font: 400 12px/1 var(--font-mono); }
 .ortu-ic p { margin: 16px 0 20px; font: 400 18px/1.35 var(--font-display); letter-spacing: -0.02em; }
 .donen { display: inline-block; width: 22px; height: 22px; border: 2px solid var(--line-strong); border-top-color: var(--accent); border-radius: 50%; animation: don 0.9s linear infinite; }
 @keyframes don { to { transform: rotate(360deg); } }
+
+/* ---------- QR onayı ---------- */
+.onay { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 24px;
+  background: color-mix(in oklab, var(--bg) 70%, transparent); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.onay-ic { width: 100%; max-width: 380px; padding: 24px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r); }
+.onay-ic h2 { margin: 0 0 10px; font: 400 22px/1.2 var(--font-display); letter-spacing: -0.02em; }
+.onay-ic p { margin: 0 0 12px; color: var(--muted); font-size: 15px; }
+.onay-ic .onay-kod { margin: 4px 0 14px; padding: 14px; background: var(--bg); border: 1px solid var(--accent); color: var(--ink);
+  font: 400 22px/1 var(--font-mono); letter-spacing: .12em; text-align: center; }
+.onay-ic .onay-not { font-size: 13px; }
+.onay-ic .onay-adres { font-size: 13px; overflow-wrap: anywhere; }
+.onay-ic .onay-adres strong { color: var(--ink); font: 400 13px/1.4 var(--font-mono); }
+.onay-dugmeler { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 18px; }
+
+/* ---------- hızlı düğmeler ---------- */
+.hizli {
+  position: absolute; right: calc(8px + var(--safe-r)); top: 50%; transform: translateY(-50%); z-index: 2;
+  display: flex; flex-direction: column; gap: 2px; padding: 4px;
+  background: color-mix(in oklab, var(--bg) 80%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--line-strong); border-radius: var(--r);
+  transition: transform 220ms var(--ease), opacity 220ms var(--ease);
+}
+.hizli.gizli { transform: translate(calc(100% + 16px), -50%); opacity: 0; pointer-events: none; }
+.hizli[hidden] { display: none; }
+.hizli-dugme { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; background: transparent; border: 0;
+  border-radius: var(--r); color: var(--ink); cursor: pointer; touch-action: manipulation; }
+.hizli-dugme:active { background: var(--surface-2); transform: scale(.94); }
+.hizli-dugme svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.hizli-dugme svg .dolu { fill: var(--accent); stroke: none; }
+.hizli-ayrac { height: 1px; margin: 2px 6px; background: var(--line-strong); }
+.bilgi-balon { position: absolute; left: 50%; top: calc(54px + var(--safe-t)); transform: translateX(-50%); z-index: 3; margin: 0;
+  padding: 8px 12px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r);
+  font: 400 12px/1.3 var(--font-mono); color: var(--ink); max-width: 86vw; text-align: center; pointer-events: none; }
+
+/* ---------- ses düğmesi ---------- */
+.ust-dugme svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
+#d-ses .ses-dalga { display: none; }
+#d-ses[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+#d-ses[aria-pressed=true] .ses-dalga { display: inline; }
+#d-ses[aria-pressed=true] .ses-kapali { display: none; }
+#d-ses.bekliyor { opacity: .6; }
+
+/* ---------- dosya paneli ---------- */
+.gorunmez { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
+.dosya-sec { position: relative; }
+.dosya-ilerleme { height: 4px; margin: 10px 0 0; background: var(--surface-2); }
+.dosya-ilerleme span { display: block; height: 100%; width: 0; background: var(--accent); transition: width 120ms linear; }
+.dosya-durum { margin: 8px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.dosya-durum.hata { color: var(--danger); }
+.dosya-al-baslik { margin-top: 22px; }
+.dosya-kokler { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.dosya-kokler .tus { min-height: 36px; padding: 0 10px; }
+.dosya-yol { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; }
+.dosya-yol-metin { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
+  font: 400 12px/1 var(--font-mono); color: var(--muted); }
+.dosya-liste { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.dosya-liste li { border-bottom: 1px solid var(--line); }
+.dosya-liste button, .dosya-liste a { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; padding: 6px 2px;
+  background: none; border: 0; color: var(--ink); font: 400 14px/1.3 var(--font-text); text-align: left; text-decoration: none; cursor: pointer; }
+.dosya-liste .dosya-ad { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dosya-liste .dosya-boy { flex: none; color: var(--muted); font: 400 11px/1 var(--font-mono); }
+.dosya-liste .dosya-isaret { flex: none; width: 14px; color: var(--accent); font: 400 13px/1 var(--font-mono); }
+.dosya-liste .bos { padding: 14px 2px; color: var(--muted); font-size: 13px; }
 
 .kb { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; resize: none; }
 

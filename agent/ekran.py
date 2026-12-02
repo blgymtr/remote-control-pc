@@ -69,7 +69,7 @@ class Yayin:
         try:
             goruntu = s.grab(m)
             self.hata = None
-        except Exception as e:  # kilit ekranı, UAC masaüstü
+        except Exception:  # kilit ekranı, UAC masaüstü
             self.hata = "ekran_alinamadi"
             kapat()
             return None

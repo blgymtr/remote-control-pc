@@ -15,14 +15,15 @@ import ctypes
 import json
 import os
 import secrets
+import socket
 import shutil
 import subprocess
 import sys
 import time
-import webbrowser
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -59,10 +60,14 @@ _verimlilik_modunu_kapat()
 from aiohttp import WSMsgType, web
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dosya as aktarim  # noqa: E402  (rcp.dosya() yardımcıyla ad çakışmasın)
 import ekran  # noqa: E402
+import parlaklik  # noqa: E402
+import ses  # noqa: E402
+import video  # noqa: E402
 import girdi  # noqa: E402
 from bant import Bant  # noqa: E402
-from guvenlik import AYAR_KLASORU, Depo, HizSiniri, denetim, son_kayitlar  # noqa: E402
+from guvenlik import AYAR_KLASORU, SISTEM32, Depo, HizSiniri, denetim, son_kayitlar  # noqa: E402
 
 UZAK_PORT = 47800
 YONETIM_PORT = 47801
@@ -80,6 +85,8 @@ KALITE = {
 }
 
 OTO_OLCEKLER = (1.0, 0.8, 0.62, 0.5)
+CIHAZ_BASI_BAGLANTI = 2   # aynı cihazdan aynı anda en çok iki bağlantı (yenileme sırasında eskisi kapanana dek)
+TOPLAM_BAGLANTI = 6       # her bağlantı bir yakalama + kodlayıcı açar: PC'yi yormasın
 
 depo = Depo()
 hiz = HizSiniri()
@@ -153,7 +160,7 @@ def uyanik_tut(ekran_da: bool) -> None:
 
 def bant_guncelle() -> None:
     if bant:
-        bant.guncelle([f"{b['ad']} ({b['etiket']})" for b in baglantilar.values()])
+        bant.guncelle([f"{b['ad']} ({b['etiket']})" + (" · " + bant.metin("ses") if b.get("ses") else "") for b in baglantilar.values()])
     uyanik_tut(bool(baglantilar))
 
 
@@ -200,7 +207,8 @@ def koruma(port: int):
             return web.Response(status=421)
         hesaplar = depo.v.get("izinli_tailscale_hesaplari") or []
         giris = istek.headers.get("Tailscale-User-Login")
-        if port == UZAK_PORT and hesaplar and giris and giris not in hesaplar:
+        yerel_host = host.startswith(("127.0.0.1", "localhost"))
+        if port == UZAK_PORT and hesaplar and (giris not in hesaplar) and (giris or not yerel_host):
             denetim("hesap_reddedildi", hesap=giris[:80])
             return web.Response(status=403)
         if istek.method not in ("GET", "HEAD") or istek.path.endswith("/ws"):
@@ -263,7 +271,49 @@ async def u_durum(istek):
     c = oturum(istek)
     if not c:
         return web.json_response({"giris": False, "eslestirme": depo.v["eslestirme_acik"]})
-    return web.json_response({"giris": True, "ad": c["ad"], "rol": c["rol"], "bitis": c["bitis"]})
+    return web.json_response({"giris": True, "ad": c["ad"], "rol": c["rol"], "bitis": c["bitis"], "pc": pc_bilgi()})
+
+
+def pc_bilgi() -> dict:
+    return {"ad": socket.gethostname()[:40], "kod": depo.v["pc_kod"]}
+
+
+async def _kod_denemesi(istek):
+    """QR onayı uçları için ortak giriş: hız sınırı ve kod alanı. (kaynak, kod) ya da hata yanıtı döner."""
+    src = kaynak(istek)
+    bekle = hiz.bekleme(src)
+    if bekle:
+        return None, web.json_response({"hata": "bekle", "sn": bekle}, status=429)
+    v = await json_oku(istek)
+    return (src, str(v.get("kod", ""))[:40]), None
+
+
+async def u_kod_kontrol(istek):
+    """QR ile gelen telefona, kodu kullanmadan, hangi bilgisayara bağlanacağını söyler. PC adı ve kimlik kodu
+    yalnız geçerli kodu bilene verilir: sahte bir ajan bunları önceden öğrenip taklit edemez."""
+    g, hata = await _kod_denemesi(istek)
+    if hata:
+        return hata
+    src, kod = g
+    if not depo.v["eslestirme_acik"]:
+        return web.json_response({"hata": "kapali"}, status=403)
+    if not depo.kod_gecerli(kod):
+        hiz.hata(src)
+        denetim("yanlis_kod", kaynak=src)
+        await asyncio.sleep(0.6 + secrets.randbelow(400) / 1000)
+        return web.json_response({"hata": "gecersiz"}, status=401)
+    return web.json_response({"ok": True, "pc": pc_bilgi()})
+
+
+async def u_kod_reddet(istek):
+    g, hata = await _kod_denemesi(istek)
+    if hata:
+        return hata
+    src, kod = g
+    if not depo.kod_reddet(kod):
+        hiz.hata(src)
+        return web.json_response({"hata": "gecersiz"}, status=401)
+    return web.json_response({"ok": True})
 
 
 async def u_eslestir(istek):
@@ -315,6 +365,10 @@ async def u_ws(istek):
     c = oturum(istek)
     if not c:
         return web.Response(status=401)
+    if (sum(b["cihaz"] == c["id"] for b in baglantilar.values()) >= CIHAZ_BASI_BAGLANTI
+            or len(baglantilar) >= TOPLAM_BAGLANTI):
+        denetim("baglanti_siniri", cihaz=c["ad"], etiket=c["etiket"])
+        return web.Response(status=429)
     ws = web.WebSocketResponse(heartbeat=10, max_msg_size=8192, compress=False)
     await ws.prepare(istek)
 
@@ -326,6 +380,7 @@ async def u_ws(istek):
 
     yonet = c["rol"] == "tam"
     havuz = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ekran")
+    havuz_ses = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ses")
     loop = asyncio.get_running_loop()
     yayin = ekran.Yayin()
     durum = {"kalite": "oto", "fps": 20, "hedef_q": 60, "ucusta": deque(), "gecikme": 0.15, "son_girdi": time.monotonic(),
@@ -334,6 +389,28 @@ async def u_ws(istek):
              "yakala": 0, "yakala_top": 0.0, "en_az": 0.1}
     kova = {"jeton": 400.0, "zaman": time.monotonic()}
     uyan = asyncio.Event()
+    ses_kuyruk: asyncio.Queue = asyncio.Queue()
+    sesler: list = []  # açık SesYayin (en çok bir)
+
+    def ses_geldi(veri: bytes) -> None:  # ses iş parçacığından
+        loop.call_soon_threadsafe(ses_kuyruk.put_nowait, veri)
+
+    async def ses_dongusu():
+        while not ws.closed:
+            veri = await ses_kuyruk.get()
+            # Bağlantı yetişemezse ses birikmesin: 300 ms'den eskisi atılır (gecikme büyümez).
+            while ses_kuyruk.qsize() > 15:
+                veri = ses_kuyruk.get_nowait()
+            if sesler and not ws.closed:
+                await ws.send_bytes(veri)
+                durum["bayt"] += len(veri)
+
+    def ses_kapat() -> None:
+        while sesler:
+            havuz_ses.submit(sesler.pop().durdur)
+        if baglantilar.get(bid, {}).get("ses"):
+            baglantilar[bid]["ses"] = False
+            bant_guncelle()
 
     def kalite_uygula(ad: str, en_g: int, en_y: int) -> None:
         k = KALITE.get(ad, KALITE["oto"])
@@ -342,6 +419,7 @@ async def u_ws(istek):
         durum["hedef_q"] = k["q"]
         durum["taban"] = (min(k["g"], en_g), min(k["y"], en_y))
         durum["adim"] = 0
+        yayin.fps = k["fps"]
         yayin.ayarla(yayin.ekran, *durum["taban"], k["q"])
 
     def olcek_uygula(adim: int, simdi: float) -> None:
@@ -396,7 +474,7 @@ async def u_ws(istek):
                 await ws.close()
                 return
 
-    gorevler = [asyncio.create_task(yayin_dongusu()), asyncio.create_task(denetle())]
+    gorevler = [asyncio.create_task(yayin_dongusu()), asyncio.create_task(denetle()), asyncio.create_task(ses_dongusu())]
     try:
         async for mesaj in ws:
             if mesaj.type != WSMsgType.TEXT:
@@ -442,6 +520,16 @@ async def u_ws(istek):
                 await ws.send_str(json.dumps({"t": "pong", "ts": m.get("ts"), "q": yayin.kalite}))
                 continue
             if t == "ayar":
+                # Telefon H.264 çözebiliyorsa ve bu PC'de kodlayıcı varsa video yayını; yoksa JPEG parçaları.
+                istek_video = bool(m.get("video"))
+                if istek_video != isinstance(yayin, video.VideoYayin):
+                    if not istek_video or await loop.run_in_executor(havuz, video.var):
+                        eski = yayin
+                        yayin = video.VideoYayin() if istek_video else ekran.Yayin()
+                        yayin.ekran = eski.ekran
+                        yayin.kalite = eski.kalite
+                        havuz.submit(getattr(eski, "kapat", lambda: None))
+                        denetim("yayin_turu", cihaz=c["ad"], tur="h264" if istek_video else "jpeg")
                 no = int(_sayi(m.get("ekran"), 1, 16, 1))
                 if no != yayin.ekran:
                     yayin.ekran = no
@@ -449,6 +537,23 @@ async def u_ws(istek):
                 continue
             if t == "yenile":
                 yayin.zorla = True
+                continue
+            if t == "ses":
+                # PC sesi her iki rolde de açılabilir (görüntü gibi izlemenin parçası); bilgisayar başındaki kişi
+                # bantta "ses" yazısını görür.
+                ses_kapat()
+                if m.get("acik"):
+                    sy = ses.SesYayin(ses_geldi, ses.PCM if m.get("bicim") == "pcm" else ses.OPUS)
+                    if await loop.run_in_executor(havuz_ses, sy.baslat):
+                        sesler.append(sy)
+                        baglantilar[bid]["ses"] = True
+                        bant_guncelle()
+                        denetim("ses_acildi", cihaz=c["ad"], etiket=c["etiket"])
+                        await ws.send_str(json.dumps({"t": "ses", "acik": True}))
+                    else:
+                        await ws.send_str(json.dumps({"t": "ses", "acik": False, "k": sy.hata or "ses_yok"}))
+                else:
+                    await ws.send_str(json.dumps({"t": "ses", "acik": False}))
                 continue
             if t == "canli":
                 durum["son_girdi"] = simdi
@@ -475,11 +580,27 @@ async def u_ws(istek):
                 girdi.degistirici(str(m.get("k"))[:8], bool(m.get("bas")))
             elif t == "yazi":
                 girdi.yazi(str(m.get("s", ""))[:500])
+            elif t == "parlaklik" and not durum.get("parlak"):
+                # DDC/CI yavaş olabilir (yarım saniyeye kadar): ses iş parçacığında, girdiyi bekletmeden.
+                # Aynı anda tek istek: art arda basışlar kuyruk biriktirmez.
+                durum["parlak"] = True
+
+                async def parlak(adim: int) -> None:
+                    try:
+                        v = await loop.run_in_executor(havuz_ses, parlaklik.degistir, adim)
+                        if not ws.closed:
+                            await ws.send_str(json.dumps({"t": "parlaklik", "v": v}))
+                    finally:
+                        durum["parlak"] = False
+                asyncio.create_task(parlak(int(_sayi(m.get("d"), -50, 50, 0))))
     finally:
         for g in gorevler:
             g.cancel()
+        ses_kapat()
+        havuz_ses.shutdown(wait=False)
         if yonet:
             girdi.hepsini_birak()
+        havuz.submit(getattr(yayin, "kapat", lambda: None))
         havuz.submit(ekran.kapat)
         havuz.shutdown(wait=False)
         baglantilar.pop(bid, None)
@@ -491,27 +612,177 @@ async def u_ws(istek):
     return ws
 
 
+# ---------------------------------------------------------------- dosya aktarımı (yalnız tam rol)
+
+def tam_oturum(istek: web.Request) -> dict:
+    c = oturum(istek)
+    if not c:
+        raise web.HTTPUnauthorized()
+    if c["rol"] != "tam":
+        denetim("dosya_reddedildi", cihaz=c["ad"], etiket=c["etiket"])
+        raise web.HTTPForbidden()
+    return c
+
+
+async def u_dosya_kokler(istek):
+    tam_oturum(istek)
+    return web.json_response({"kokler": await asyncio.to_thread(aktarim.kokler)})
+
+
+async def u_dosya_liste(istek):
+    tam_oturum(istek)
+    p = aktarim.guvenli_yol(istek.query.get("yol", ""))
+    if p is None:
+        return web.json_response({"hata": "yol"}, status=400)
+    try:
+        return web.json_response(await asyncio.to_thread(aktarim.listele, p))
+    except FileNotFoundError:
+        return web.json_response({"hata": "yok"}, status=404)
+    except NotADirectoryError:
+        return web.json_response({"hata": "yol"}, status=400)
+    except PermissionError:
+        return web.json_response({"hata": "izin"}, status=403)
+    except OSError:
+        return web.json_response({"hata": "okunamadi"}, status=500)
+
+
+async def u_dosya_indir(istek):
+    c = tam_oturum(istek)
+    p = aktarim.guvenli_yol(istek.query.get("yol", ""))
+    if p is None or not p.is_file():
+        return web.Response(status=404)
+    try:
+        boy = p.stat().st_size
+        with open(p, "rb"):
+            pass  # okunabiliyor mu (kilitli ya da izinsiz dosyada yarım indirme olmasın)
+    except OSError:
+        return web.Response(status=403)
+    denetim("dosya_indirildi", cihaz=c["ad"], etiket=c["etiket"], dosya=p.name[:120], mb=round(boy / 1e6, 1))
+    if bant:
+        bant.bildir(bant.metin("gonderildi") + p.name)
+    yanit = web.FileResponse(p, chunk_size=256 * 1024)
+    yanit.content_type = "application/octet-stream"
+    ad_ascii = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\;' else "_" for ch in p.name)
+    yanit.headers["Content-Disposition"] = f"attachment; filename=\"{ad_ascii}\"; filename*=UTF-8''{quote(p.name, safe='')}"
+    return yanit
+
+
+yukleme_suruyor: set[str] = set()
+
+
+async def u_dosya_yukle(istek):
+    c = tam_oturum(istek)
+    boy = istek.content_length
+    if boy is None:
+        return web.json_response({"hata": "boy"}, status=411)
+    if boy > aktarim.SINIR:
+        return web.json_response({"hata": "buyuk"}, status=413)
+    # Aynı cihazdan aynı anda tek yükleme: kötüye kullanımda disk ve bant genişliği sınırlı kalır.
+    if c["id"] in yukleme_suruyor:
+        return web.json_response({"hata": "mesgul"}, status=429)
+    klasor = aktarim.bilinen_klasor("indirilenler")
+    try:
+        klasor.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(klasor).free < boy + aktarim.BOS_PAY:
+            return web.json_response({"hata": "yer"}, status=507)
+    except OSError:
+        return web.json_response({"hata": "yazilamadi"}, status=500)
+    ad = aktarim.temiz_ad(unquote(istek.headers.get("X-Dosya-Adi", ""))[:255])
+    yukleme_suruyor.add(c["id"])
+    gecici = None  # yalnız bu isteğin kendi oluşturduğu .part silinir
+    alinan = 0
+    try:
+        f = None
+        for _ in range(50):  # .part adı "x" kipiyle ayrılır: iki yükleme aynı adı alamaz
+            gecici = aktarim.bos_ad(klasor, ad)
+            gecici = gecici.with_name(gecici.name + ".part")
+            try:
+                f = await asyncio.to_thread(open, gecici, "xb")
+                break
+            except FileExistsError:
+                gecici = None
+        if f is None:
+            raise OSError("ad ayrılamadı")
+        try:
+            async for parca in istek.content.iter_chunked(1 << 20):
+                alinan += len(parca)
+                if alinan > boy:
+                    raise ValueError("fazla")
+                await asyncio.to_thread(f.write, parca)
+        finally:
+            await asyncio.to_thread(f.close)
+        if alinan != boy:
+            raise ValueError("eksik")
+        # İşaret yeniden adlandırmadan önce konur: dosya hiçbir an işaretsiz görünmez (akış adla birlikte taşınır).
+        await asyncio.to_thread(aktarim.internet_isareti, gecici)
+        hedef = gecici.with_name(gecici.name[:-5])
+        for _ in range(50):  # os.rename hedef varsa hata verir: başka dosyanın üstüne asla yazılmaz
+            try:
+                await asyncio.to_thread(os.rename, gecici, hedef)
+                break
+            except FileExistsError:
+                hedef = aktarim.bos_ad(klasor, ad)
+        else:
+            raise OSError("ad bulunamadı")
+    except BaseException as e:
+        if gecici is not None:
+            try:
+                gecici.unlink()
+            except OSError:
+                pass
+        if not isinstance(e, (OSError, ValueError)):
+            raise
+        return web.json_response({"hata": "yarim"}, status=400)
+    finally:
+        yukleme_suruyor.discard(c["id"])
+    denetim("dosya_alindi", cihaz=c["ad"], etiket=c["etiket"], dosya=hedef.name[:120], mb=round(boy / 1e6, 1))
+    if bant:
+        bant.bildir(bant.metin("alindi") + hedef.name)
+    return web.json_response({"ok": True, "ad": hedef.name})
+
+
 # ---------------------------------------------------------------- yönetim paneli
 
+# Açılış anahtarı tek kullanımlıktır: kullanılınca yenisi üretilip dosyaya yazılır (tarayıcı geçmişindeki
+# adres işe yaramaz). Panel oturumu çerezde değil, sayfanın kendi belleğinde (sessionStorage) durur ve her
+# istekte X-Yonetim başlığıyla gider: 127.0.0.1'in başka bir portundaki sunucuya hiçbir zaman gönderilmez.
 YONETIM_ANAHTARI = secrets.token_urlsafe(24)
-YONETIM_OTURUMU = secrets.token_urlsafe(32)
+yonetim_oturumlari: dict[str, float] = {}
+YONETIM_OTURUM_OMRU = 12 * 3600
+
+
+def yonetim_anahtari_yenile() -> None:
+    global YONETIM_ANAHTARI
+    YONETIM_ANAHTARI = secrets.token_urlsafe(24)
+    try:
+        YONETIM_ANAHTAR_DOSYASI.write_text(YONETIM_ANAHTARI)
+    except OSError:
+        pass
 
 
 def yonetici_mi(istek: web.Request) -> bool:
-    cerez = istek.cookies.get("rcp_yonetim", "")
-    return bool(cerez) and secrets.compare_digest(cerez, YONETIM_OTURUMU)
+    jeton = istek.headers.get("X-Yonetim", "")
+    simdi = time.time()
+    for k, bitis in list(yonetim_oturumlari.items()):
+        if bitis < simdi:
+            yonetim_oturumlari.pop(k, None)
+    return bool(jeton) and any(secrets.compare_digest(jeton, k) for k in yonetim_oturumlari)
 
 
 async def y_ana(istek):
     t = istek.query.get("t")
     if t:
-        if secrets.compare_digest(t, YONETIM_ANAHTARI):
-            yanit = web.Response(status=302, headers={"Location": "/"})
-            yanit.set_cookie("rcp_yonetim", YONETIM_OTURUMU, path="/", httponly=True, samesite="Strict")
-            return yanit
-        return web.Response(status=403)
-    if not yonetici_mi(istek):
-        return web.Response(status=403, text="Yönetim panelini Yönetim.bat ile açın. / Open the admin panel with Yönetim.bat.", content_type="text/plain", charset="utf-8")
+        if not secrets.compare_digest(t, YONETIM_ANAHTARI):
+            denetim("yonetim_anahtari_reddedildi")
+            return web.Response(status=403, text="Bu bağlantı kullanılmış. Paneli Yönetim.bat ya da tepsi simgesiyle yeniden açın. / This link was already used. Reopen the panel from Yönetim.bat or the tray icon.", content_type="text/plain", charset="utf-8")
+        yonetim_anahtari_yenile()
+        oturum_jetonu = secrets.token_urlsafe(32)
+        if len(yonetim_oturumlari) >= 5:
+            yonetim_oturumlari.pop(min(yonetim_oturumlari, key=yonetim_oturumlari.get))
+        yonetim_oturumlari[oturum_jetonu] = time.time() + YONETIM_OTURUM_OMRU
+        # Jeton adresin # kısmında gelir (sunucuya ve kayıtlara gitmez); sayfa onu hemen alıp adresten siler.
+        return web.Response(status=302, headers={"Location": f"/#o={oturum_jetonu}"})
+    # Sayfanın kendisinde gizli bilgi yok; bütün veriler başlık isteyen API'lerden gelir.
     return dosya("yonetim.html", "text/html")
 
 
@@ -529,6 +800,7 @@ async def y_liste(istek):
     v["baglantilar"] = [{"id": k, **{a: b[a] for a in ("ad", "etiket", "rol", "baslangic", "kaynak", "cihaz")}} for k, b in baglantilar.items()]
     v["tailscale"] = sorted(tailscale_adlari)
     v["tailscale_kurulu"] = bool(tailscale_yolu())
+    v["pc"] = {"ad": socket.gethostname()[:40], "kod": depo.v["pc_kod"]}
     return web.json_response(v)
 
 
@@ -539,6 +811,7 @@ async def y_kod(istek):
         kod = depo.kod_olustur(str(v.get("etiket", "")), str(v.get("rol", "")), str(v.get("kod_omru", "")), str(v.get("oturum_omru", "")), bool(v.get("tek", True)))
     except ValueError:
         return web.json_response({"hata": "gecersiz"}, status=400)
+    hiz.genel_sifirla()
     return web.json_response({"kod": kod})
 
 
@@ -593,8 +866,14 @@ def uzak_uygulama() -> web.Application:
     app.router.add_get("/manifest.webmanifest", u_manifest)
     app.router.add_get("/api/durum", u_durum)
     app.router.add_post("/api/eslestir", u_eslestir)
+    app.router.add_post("/api/kod-kontrol", u_kod_kontrol)
+    app.router.add_post("/api/kod-reddet", u_kod_reddet)
     app.router.add_post("/api/cikis", u_cikis)
     app.router.add_get("/ws", u_ws)
+    app.router.add_get("/api/dosya/kokler", u_dosya_kokler)
+    app.router.add_get("/api/dosya/liste", u_dosya_liste)
+    app.router.add_get("/api/dosya/indir", u_dosya_indir)
+    app.router.add_post("/api/dosya/yukle", u_dosya_yukle)
     app.router.add_static("/static", WEB, follow_symlinks=False)
     return app
 
@@ -623,11 +902,21 @@ def yaz(metin: str) -> None:
             pass
 
 
+def tarayici_ac(adres: str) -> None:
+    """Varsayılan tarayıcıyı Gezgin üzerinden açar: ajan yönetici yetkisiyle çalışsa da tarayıcı normal
+    (orta bütünlük) yetkiyle başlar."""
+    try:
+        subprocess.Popen([str(SISTEM32.parent / "explorer.exe"), adres],
+                         creationflags=0x08000000)
+    except OSError:
+        os.startfile(adres)
+
+
 def yonetimi_ac() -> bool:
     if not YONETIM_ANAHTAR_DOSYASI.exists():
         yaz("Ajan çalışmıyor. Önce Başlat.bat ile başlatın.")
         return False
-    webbrowser.open(f"http://127.0.0.1:{YONETIM_PORT}/?t={YONETIM_ANAHTAR_DOSYASI.read_text().strip()}")
+    tarayici_ac(f"http://127.0.0.1:{YONETIM_PORT}/?t={YONETIM_ANAHTAR_DOSYASI.read_text().strip()}")
     return True
 
 
@@ -644,14 +933,17 @@ async def ana(acik_tarayici: bool, hazir=None) -> None:
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", port).start()
 
-    denetim("ajan_basladi")
+    # Hangi yeteneklerin bu kurulumda çalıştığı (exe'de eksik paket varsa burada görünür).
+    await asyncio.to_thread(video.var)  # kodlayıcıyı bir kez yoklar
+    denetim("ajan_basladi", h264=video._kodlayici_adi or "yok", ses="var" if ses.var() else "yok",
+            parlaklik="var" if parlaklik.sbc is not None else "yok", dxcam="var" if video.dxcam is not None else "yok")
     yaz("remote-control-your-pc çalışıyor (yalnızca 127.0.0.1).")
     yaz(f"  Telefon arayüzü (yerel test): http://127.0.0.1:{UZAK_PORT}")
     yaz("  Yönetim paneli:              Yönetim.bat")
     if hazir:
         hazir(loop)
     if acik_tarayici:
-        webbrowser.open(f"http://127.0.0.1:{YONETIM_PORT}/?t={YONETIM_ANAHTARI}")
+        tarayici_ac(f"http://127.0.0.1:{YONETIM_PORT}/?t={YONETIM_ANAHTARI}")
     await asyncio.Event().wait()
 
 
