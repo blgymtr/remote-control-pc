@@ -66,6 +66,7 @@ Biri bağlıyken simgenin köşesinde turuncu bir nokta çıkar.
 1. Panelde **Erişim kodu oluştur** ile bir kod üretin. Kod bir kez gösterilir.
 2. Telefonda Tailscale açıkken QR'ı kamerayla okutun. Adres kod dolu olarak açılır, cihaza bir ad verip **Kodu doğrula**'ya dokunun. QR yoksa adresi Safari'de açıp kodu elle yazın.
 3. Safari'de **Paylaş → Ana Ekrana Ekle**. Artık uygulama gibi tam ekran açılır ve yeniden kod istemez (oturum süresi bitene kadar).
+4. Telefonda Tailscale bağlı kalsın: iOS VPN'i kendiliğinden kapatabilir (ağ değişimi, düşük güç modu, uygulamanın kapanması). Tailscale uygulamasında **VPN On Demand** ayarını açın; kendiliğinden yeniden bağlanır. Bilgisayara ulaşılamazsa sayfa bunu söyler ve Tailscale dönünce kendiliğinden bağlanır.
 
 ## Telefonda kullanım
 

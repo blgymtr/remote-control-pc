@@ -66,6 +66,7 @@ An orange dot appears on the icon while someone is connected.
 1. In the panel, use **Create an access code**. The code is shown only once.
 2. With Tailscale on, scan the QR with the phone camera. The address opens with the code filled in; give the device a name and tap **Verify code**. Without the QR, open the address in Safari and type the code.
 3. In Safari, **Share → Add to Home Screen**. From now on it opens full screen like an app and doesn't ask for a code again (until the session expires).
+4. Keep Tailscale connected on the phone: iOS can switch the VPN off on its own (network change, low power, the app being closed). In the Tailscale app, turn on **VPN On Demand** so it reconnects by itself. If the computer can't be reached, the page says so and reconnects once Tailscale is back.
 
 ## Using it on the phone
 

@@ -92,7 +92,7 @@
     kirli: true, rol: "tam", bayt: 0, gecikme: 0,
   };
   let ws = null, kuyruk = Promise.resolve(), bekleyenDX = 0, bekleyenDY = 0, bekleyenTekerY = 0, bekleyenTekerX = 0;
-  let yenidenSayac = 0, bitti = false, pingT = null, sonPong = 0;
+  let yenidenSayac = 0, bitti = false, bitisNedeni = null, pingT = null, sonPong = 0, acilisT = null;
   const kare = document.createElement("canvas");
   const kctx = kare.getContext("2d");
   const gorunum = $("#gorunum");
@@ -233,14 +233,17 @@
     girdiSifirla();
     if (bitti) return;
     yenidenSayac++;
-    ortu("yeniden", true, false);
+    ortu(yenidenSayac > 3 ? "yeniden_ts" : "yeniden", true, false);
     const d = await durumAl();
+    if (bitti || (ws && ws.readyState <= 1)) return;
     if (d && !d.giris) { location.reload(); return; }
+    if (!d && yenidenSayac > 3) ortu("yeniden_ts", true, false);
     yenidenPlanla(Math.min(4000, 300 * yenidenSayac));
   }
   // Ağ değişince eski soket sessizce ölür; iOS'ta close() da uzun süre onclose üretmeyebilir.
   // Eski soketi bırakıp beklemeden yeniden bağlan.
   function soketiBirak() {
+    clearTimeout(acilisT);
     const eski = ws; ws = null;
     if (!eski) return;
     eski.onopen = eski.onmessage = eski.onclose = eski.onerror = null;
@@ -250,13 +253,21 @@
   function baglan() {
     clearTimeout(yenidenT);
     if (ws && ws.readyState <= 1) return;
-    bitti = false;
+    bitti = false; bitisNedeni = null;
     if (!navigator.onLine) { ortu("yeniden", true, false); return yenidenPlanla(1500); }
     const p = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(`${p}//${location.host}/ws`);
+    try { ws = new WebSocket(`${p}//${location.host}/ws`); }
+    catch { ws = null; ortu("yeniden", true, false); return yenidenPlanla(1500); }
     ws.binaryType = "arraybuffer";
     if (yenidenSayac === 0) ortu("baglaniyor", true, false);
+    // iOS'ta (uygulamadan dönüşte, VPN yeni açılırken) soket "bağlanıyor"da sonsuza dek kalabilir; 6 sn'de açılmazsa bırak.
+    clearTimeout(acilisT);
+    const bu = ws;
+    acilisT = setTimeout(() => { if (ws === bu && bu.readyState !== 1) soketiBirak(); }, 6000);
+    // Bazı tarayıcılar başarısız bağlantıda yalnız "error" verir, "close" hiç gelmez; onu da kopma say.
+    ws.onerror = () => { if (ws === bu && bu.readyState !== 1) soketiBirak(); };
     ws.onopen = () => {
+      clearTimeout(acilisT);
       yenidenSayac = 0; ortu(null); sonPong = performance.now();
       ayarGonder(); gonder({ t: "yenile" });
       clearInterval(pingT);
@@ -277,9 +288,9 @@
       if (m.t === "pong") { sonPong = performance.now(); S.gecikme = performance.now() - m.ts; ustYaz(); }
       else if (m.t === "bilgi") bilgiIsle(m);
       else if (m.t === "uyari") ortu(String(m.k), false, false);
-      else if (m.t === "kes") { bitti = true; ortu("kes_" + m.neden, false, m.neden !== "iptal" && m.neden !== "cikis"); }
+      else if (m.t === "kes") { bitti = true; bitisNedeni = m.neden; ortu("kes_" + m.neden, false, m.neden !== "iptal" && m.neden !== "cikis"); }
     };
-    ws.onclose = () => { ws = null; kapandi(); };
+    ws.onclose = () => { if (ws === bu) { clearTimeout(acilisT); ws = null; kapandi(); } };
   }
   function bilgiIsle(m) {
     S.rol = m.rol;
@@ -303,10 +314,20 @@
     gonder({ t: "ping", ts: t });
     setTimeout(() => { if (ws && sonPong < t && !bitti) soketiBirak(); }, 3000);
   }
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState !== "visible" || bitti) return;
-    if (ws && ws.readyState === 1) canliMi(); else baglan();
-  });
+  // Uygulamaya dönüş: arka planda durmuş zamanlayıcıları bekleme, hemen yokla.
+  // "Boşta kaldı" kesmesi arka plandayken geldiyse dönüşte kendiliğinden yeniden bağlan.
+  function geriDondu() {
+    if (document.visibilityState !== "visible") return;
+    if (bitti && bitisNedeni !== "bosta") return;
+    if (bitti) { bitti = false; ortu(null); }
+    if (ws && ws.readyState === 1) return canliMi();
+    if (ws && ws.readyState === 0) return soketiBirak();
+    yenidenSayac = 0;
+    baglan();
+  }
+  document.addEventListener("visibilitychange", geriDondu);
+  window.addEventListener("pageshow", geriDondu);
+  window.addEventListener("focus", geriDondu);
 
   // ------------------------------------------------------------ girdi gönderimi
   function girdiBosalt() {
