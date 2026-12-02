@@ -340,6 +340,9 @@
 
   // ------------------------------------------------------------ girdi gönderimi
   function girdiBosalt() {
+    // İmleç telefonda tutulur ve PC'ye mutlak konum olarak gider: çizilen imleç ile tıklanan yer hep aynıdır,
+    // imleç görüntülenen monitörün dışına kaçmaz.
+    if (imlecDegisti) { imlecDegisti = false; gonder({ t: "git", x: S.cx, y: S.cy }); }
     if (bekleyenDX || bekleyenDY) {
       const dx = Math.trunc(bekleyenDX), dy = Math.trunc(bekleyenDY);
       if (dx || dy) { gonder({ t: "kay", dx, dy }); bekleyenDX -= dx; bekleyenDY -= dy; }
@@ -350,19 +353,20 @@
     }
   }
   function girdiSifirla() { bekleyenDX = bekleyenDY = bekleyenTekerX = bekleyenTekerY = 0; }
+  let imlecDegisti = false;
   function imleciKaydir(dxCss, dyCss, dt) {
+    if (!S.fg) return;
+    if (S.cx < 0 || S.cy < 0) { S.cx = S.fg / 2; S.cy = S.fy / 2; }
+    // Yavaş kaydırmada telefon genişliği ≈ ekranın %120'si (hassas), hızlıda 4-5 katı (bir fiske kenara götürür).
+    // Yakınlaştırınca hareket küçülür, küçük hedefler kolay tutturulur.
     const v = Math.hypot(dxCss, dyCss) / Math.max(dt, 1);
-    const f = ayar.hiz * Math.min(4, 0.55 + v * 1.3) * (S.mg / Math.max(S.VW, 1)) * 0.9;
-    const dx = dxCss * f, dy = dyCss * f;
-    bekleyenDX += dx; bekleyenDY += dy;
-    if (S.cx >= 0) {
-      const k = S.fg / S.mg;
-      S.cx = Math.min(S.fg, Math.max(0, S.cx + dx * k));
-      S.cy = Math.min(S.fy, Math.max(0, S.cy + dy * k));
-      S.yerelT = performance.now();
-      imleciTakip();
-      S.kirli = true;
-    }
+    const f = ayar.hiz * Math.min(5, 0.8 + v * 1.8) * 0.75 * (S.fg / Math.max(S.VW, 1)) / Math.sqrt(S.zoom);
+    S.cx = Math.min(S.fg - 1, Math.max(0, S.cx + dxCss * f));
+    S.cy = Math.min(S.fy - 1, Math.max(0, S.cy + dyCss * f));
+    S.yerelT = performance.now();
+    imlecDegisti = true;
+    imleciTakip();
+    S.kirli = true;
   }
   function noktayaGit(x, y) {
     const [fx, fy] = ekranaGore(x, y);
@@ -395,7 +399,10 @@
     gonder({ t: "canli" });
     panelleriKapat();
     const t = e.touches, simdi = performance.now();
-    if (t.length === 1 && !g) {
+    if (t.length === 1) {
+      // Tek parmak her zaman yeni hareket başlatır. iOS bir dokunuşun bitişini yutarsa (sistem hareketi,
+      // bildirim) eski hareket takılı kalıp sonraki dokunuşları yok saydırıyordu.
+      if (g) { clearTimeout(g.uzun); if (g.surukle) tikla("sol", "birak"); }
       const [x, y] = nokta(t[0]);
       g = { tip: "bir", x0: x, y0: y, x, y, t0: simdi, tSon: simdi, kaydi: false, surukle: false, bitti: false };
       g.uzun = setTimeout(() => {
@@ -420,9 +427,9 @@
     const t = e.touches, simdi = performance.now();
     if (g.tip === "bir" && t.length === 1) {
       const [x, y] = nokta(t[0]), dx = x - g.x, dy = y - g.y, dt = simdi - g.tSon;
-      if (!g.kaydi && Math.hypot(x - g.x0, y - g.y0) > 8) { g.kaydi = true; if (!g.surukle) clearTimeout(g.uzun); }
+      if (!g.kaydi && Math.hypot(x - g.x0, y - g.y0) > 12) { g.kaydi = true; if (!g.surukle) clearTimeout(g.uzun); }
       if (g.kaydi && kontrolVar() && !g.bitti) {
-        if (ayar.mod === "fare") imleciKaydir(dx, dy, dt);
+        if (ayar.mod === "fare") { imleciKaydir(dx, dy, dt); girdiBosalt(); }
         else {
           if (!g.surukle) { noktayaGit(g.x0, g.y0); tikla("sol", "bas"); g.surukle = true; }
           noktayaGit(x, y);
@@ -434,8 +441,9 @@
     } else if (g.tip === "iki" && t.length === 2) {
       const [mx, my] = merkez(t), d = uzaklik(t);
       if (!g.tur) {
-        if (Math.abs(d - g.d0) > 28) g.tur = "sikistir";
-        else if (Math.hypot(mx - g.m0[0], my - g.m0[1]) > 10) g.tur = kontrolVar() ? "teker" : "kaydir";
+        // Yakınlaştırılmışken iki parmak görüntüyü gezdirir; tam ekrandayken PC'de tekerlekle kaydırır.
+        if (Math.abs(d - g.d0) > 36) g.tur = "sikistir";
+        else if (Math.hypot(mx - g.m0[0], my - g.m0[1]) > 14) g.tur = kontrolVar() && S.zoom <= 1.01 ? "teker" : "kaydir";
       }
       if (g.tur === "sikistir") {
         const eskiS = olcek();
@@ -469,7 +477,8 @@
       g = null;
     } else if (g.tip === "iki") {
       if (kalan === 0) {
-        if (!g.tur && sure < 350 && kontrolVar()) {
+        if (!g.tur && sure < 500 && kontrolVar()) {
+          girdiBosalt();
           if (ayar.mod === "dokun") noktayaGit(g.m0[0], g.m0[1]);
           tikla("sag", "tik");
         }

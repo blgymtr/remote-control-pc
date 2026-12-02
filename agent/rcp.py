@@ -73,10 +73,10 @@ CEREZ_GUVENLI = "__Host-rcp"
 CEREZ_YEREL = "rcp"
 
 KALITE = {
-    "oto": {"g": 1280, "y": 1280, "q": 60, "fps": 20, "oto": True},
+    "oto": {"g": 1280, "y": 1280, "q": 60, "fps": 30, "oto": True},
     "dusuk": {"g": 960, "y": 960, "q": 45, "fps": 12, "oto": False},
     "orta": {"g": 1280, "y": 1280, "q": 60, "fps": 20, "oto": False},
-    "yuksek": {"g": 1920, "y": 1920, "q": 75, "fps": 25, "oto": False},
+    "yuksek": {"g": 1920, "y": 1920, "q": 75, "fps": 30, "oto": False},
 }
 
 OTO_OLCEKLER = (1.0, 0.8, 0.62, 0.5)
@@ -333,6 +333,7 @@ async def u_ws(istek):
              "taban": (1280, 1280), "adim": 0, "adim_t": 0.0,
              "yakala": 0, "yakala_top": 0.0, "en_az": 0.1}
     kova = {"jeton": 400.0, "zaman": time.monotonic()}
+    uyan = asyncio.Event()
 
     def kalite_uygula(ad: str, en_g: int, en_y: int) -> None:
         k = KALITE.get(ad, KALITE["oto"])
@@ -372,7 +373,15 @@ async def u_ws(istek):
                     await asyncio.sleep(1.5)
             sakin = time.monotonic() - max(durum["son_kare"], durum["son_girdi"]) > 2
             aralik = 0.2 if sakin else 1 / durum["fps"]
-            await asyncio.sleep(max(0.004, aralik - (time.monotonic() - t0)))
+            # Girdi gelince beklemeyi kes: sakin ekranda ilk dokunuşun sonucu 200 ms beklemeden yakalanır.
+            kalan = aralik - (time.monotonic() - t0)
+            if kalan > 0:
+                try:
+                    await asyncio.wait_for(uyan.wait(), kalan)
+                except asyncio.TimeoutError:
+                    pass
+            uyan.clear()
+            await asyncio.sleep(max(0.004, 1 / 40 - (time.monotonic() - t0)))
 
     async def denetle():
         bosta = max(1, int(depo.v.get("bosta_kes_dk", 30))) * 60
@@ -443,10 +452,12 @@ async def u_ws(istek):
                 continue
             if t == "canli":
                 durum["son_girdi"] = simdi
+                uyan.set()
                 continue
             if not yonet:
                 continue
             durum["son_girdi"] = simdi
+            uyan.set()
             if t == "kay":
                 girdi.kaydir(_sayi(m.get("dx"), -4000, 4000), _sayi(m.get("dy"), -4000, 4000))
             elif t == "git":
