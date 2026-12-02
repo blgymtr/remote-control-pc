@@ -64,7 +64,7 @@ Simgeye sağ tıklayınca açılan menü:
 | Yönetim panelini aç | Kod üretme ve cihaz yönetimi. Simgeye sol tıklamak da açar |
 | Telefon adresini kopyala | Adresi panoya kopyalar |
 | Tüm bağlantıları kes | Bağlı herkesi o an atar |
-| Windows açılışında başlat | Oturum açılınca panelsiz başlar. Bir kez Windows (UAC) onayı ister. Yönetici yetkisi, Görev Yöneticisi gibi yönetici pencerelerinin de uzaktan kullanılabilmesi içindir |
+| Windows açılışında başlat | Oturum açılınca panelsiz başlar. Normal kullanıcı yetkisiyle çalışır, UAC onayı istemez. Yönetici olarak açılmış pencereler (Görev Yöneticisi gibi) uzaktan kullanılamaz. v1.1.0 ya da öncesinde açtıysanız yeni ayara geçmek için bir kez kapatıp açın |
 | Çıkış | Ajanı kapatır |
 
 Biri bağlıyken simgenin köşesinde turuncu bir nokta çıkar.
@@ -121,7 +121,7 @@ python agent\uygulama.py          # görev çubuğu simgeli uygulama
 python agent\rcp.py --panel       # ya da simgesiz, konsolda (Başlat.bat)
 ```
 
-Simgesiz çalıştırmada telefon adresini açmak için `kurulum\tailscale-ac.ps1`, Windows açılışında başlatmak için yönetici PowerShell'de `kurulum\otomatik-baslat.ps1` kullanılır.
+Simgesiz çalıştırmada telefon adresini açmak için `kurulum\tailscale-ac.ps1`, Windows açılışında başlatmak için `kurulum\otomatik-baslat.ps1` kullanılır.
 
 Exe derlemek için:
 

@@ -67,7 +67,7 @@ import ses  # noqa: E402
 import video  # noqa: E402
 import girdi  # noqa: E402
 from bant import Bant  # noqa: E402
-from guvenlik import AYAR_KLASORU, SISTEM32, Depo, HizSiniri, denetim, son_kayitlar  # noqa: E402
+from guvenlik import AYAR_KLASORU, Depo, HizSiniri, denetim, son_kayitlar  # noqa: E402
 
 UZAK_PORT = 47800
 YONETIM_PORT = 47801
@@ -903,13 +903,9 @@ def yaz(metin: str) -> None:
 
 
 def tarayici_ac(adres: str) -> None:
-    """Varsayılan tarayıcıyı Gezgin üzerinden açar: ajan yönetici yetkisiyle çalışsa da tarayıcı normal
-    (orta bütünlük) yetkiyle başlar."""
-    try:
-        subprocess.Popen([str(SISTEM32.parent / "explorer.exe"), adres],
-                         creationflags=0x08000000)
-    except OSError:
-        os.startfile(adres)
+    """Varsayılan tarayıcıda açar. (explorer.exe'ye adres vermek bazı Windows 11 sürümlerinde tarayıcı yerine
+    Belgeler klasörünü açıyor; ajan normal yetkiyle çalıştığı için ShellExecute yeterli.)"""
+    os.startfile(adres)
 
 
 def yonetimi_ac() -> bool:

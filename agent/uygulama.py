@@ -156,7 +156,7 @@ def _gorev_xml(exe: str) -> str:
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>remote-control-your-pc</Description></RegistrationInfo>
   <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{kullanici}</UserId></LogonTrigger></Triggers>
-  <Principals><Principal id="Author"><UserId>{kullanici}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Principals><Principal id="Author"><UserId>{kullanici}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
@@ -170,22 +170,39 @@ def _gorev_xml(exe: str) -> str:
 """
 
 
-def otomatik_degistir(ac: bool) -> None:
-    """Zamanlanmış görev yönetici yetkisiyle çalışır (Görev Yöneticisi gibi pencereler de kullanılabilsin);
-    bu yüzden kurmak ve kaldırmak bir kez Windows onayı (UAC) ister."""
-    if not getattr(sys, "frozen", False):
-        return
-    # Görev tanımı geçici dosyaya yazılmaz (yükseltilmiş süreç okumadan önce değiştirilebilirdi); doğrudan
-    # yönetici PowerShell'ine komut satırında gider. Programlar tam System32 yoluyla çağrılır (exe'nin yanına
-    # bırakılmış sahte schtasks.exe / powershell.exe çalışmaz).
+PS = SISTEM32 / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+
+
+def _gorev_komutu(ac: bool) -> str:
     if ac:
         xml64 = base64.b64encode(_gorev_xml(sys.executable).encode("utf-16-le")).decode()
-        komut = (f"Register-ScheduledTask -TaskName '{GOREV_ADI}' -Force -Xml "
-                 f"([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('{xml64}'))) | Out-Null")
-    else:
-        komut = f"Unregister-ScheduledTask -TaskName '{GOREV_ADI}' -Confirm:$false"
-    ps = SISTEM32 / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    ctypes.windll.shell32.ShellExecuteW(None, "runas", str(ps), f'-NoProfile -NonInteractive -WindowStyle Hidden -Command "{komut}"', None, 0)
+        return (f"Register-ScheduledTask -TaskName '{GOREV_ADI}' -Force -Xml "
+                f"([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('{xml64}'))) | Out-Null")
+    return f"Unregister-ScheduledTask -TaskName '{GOREV_ADI}' -Confirm:$false"
+
+
+def _ps(komut: str) -> bool:
+    """Normal yetkiyle, pencere göstermeden çalıştırır; başarılıysa True."""
+    try:
+        return subprocess.run([str(PS), "-NoProfile", "-NonInteractive", "-Command", komut],
+                              capture_output=True, timeout=30, creationflags=GIZLI).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def otomatik_degistir(ac: bool) -> None:
+    """Ajan normal kullanıcı yetkisiyle başlar (yönetici değil): kullanıcının yazabildiği bir exe'nin yönetici
+    olarak çalışması, bilgisayardaki herhangi bir zararlı programa sessiz yetki yükseltme yolu açardı.
+    Kendi kullanıcısı için normal yetkili görev Windows onayı (UAC) istemeden kurulup kaldırılır.
+    Görev tanımı dosyaya yazılmaz, komut satırında gider; programlar tam System32 yoluyla çağrılır."""
+    if not getattr(sys, "frozen", False):
+        return
+    komut = _gorev_komutu(ac)
+    if _ps(komut):
+        return
+    # Eski sürümün (v1.1.0 ve öncesi) yönetici yetkisiyle kurduğu görev ancak yönetici yetkisiyle değiştirilebilir
+    # ya da silinebilir: yalnız bu durumda ve kullanıcı menüden istediği için bir kez onay istenir.
+    ctypes.windll.shell32.ShellExecuteW(None, "runas", str(PS), f'-NoProfile -NonInteractive -WindowStyle Hidden -Command "{komut}"', None, 0)
 
 
 # ---------------------------------------------------------------- simge

@@ -64,7 +64,7 @@ Right-click the icon for its menu:
 | Open admin panel | Create codes, manage devices. Left-clicking the icon does the same |
 | Copy phone address | Copies the address to the clipboard |
 | Disconnect everyone | Drops every connection right away |
-| Start with Windows | Starts in the background when you sign in. Asks for Windows (UAC) approval once. It runs elevated so admin windows such as Task Manager can be used remotely too |
+| Start with Windows | Starts in the background when you sign in. Runs with normal user rights, so no UAC prompt. Windows opened as administrator (such as Task Manager) can't be controlled remotely. If you set this up with v1.1.0 or older, turn it off and on once to move to the new setting |
 | Quit | Stops the agent |
 
 An orange dot appears on the icon while someone is connected.
@@ -121,7 +121,7 @@ python agent\uygulama.py          # the app with the taskbar icon
 python agent\rcp.py --panel       # or without the icon, in a console (Başlat.bat)
 ```
 
-Without the icon app, `kurulum\tailscale-ac.ps1` opens the phone address and `kurulum\otomatik-baslat.ps1` (in an admin PowerShell) starts the agent when you sign in.
+Without the icon app, `kurulum\tailscale-ac.ps1` opens the phone address and `kurulum\otomatik-baslat.ps1` starts the agent when you sign in.
 
 To build the exe:
 
