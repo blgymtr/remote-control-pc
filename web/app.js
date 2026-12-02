@@ -1,0 +1,594 @@
+"use strict";
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const $$ = (s) => Array.from(document.querySelectorAll(s));
+
+  // ------------------------------------------------------------ metinler
+  // Ekrandaki anlık iletiler anahtarla tutulur; dil değişince yeniden yazılır.
+  let hataK = null, ortuK = null;
+  function hataYaz(k, d) {
+    hataK = k ? [k, d] : null;
+    const el = $("#eslestir-hata");
+    el.hidden = !k;
+    el.textContent = k ? T(k, d) : "";
+  }
+  window.addEventListener("dil", () => {
+    if (hataK) hataYaz(...hataK);
+    if (ortuK) $("#ortu-metin").textContent = T(ortuK);
+    $("#s-dil").value = DIL;
+    modYaz(); ustYaz();
+  });
+
+  // ------------------------------------------------------------ eşleştirme
+  function zamanAsimi(ms) {
+    if (AbortSignal.timeout) return AbortSignal.timeout(ms);
+    const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal;
+  }
+  async function durumAl() {
+    try {
+      // Ağ değişirken (Wi-Fi -> mobil veri) istek asılı kalabilir; 5 sn sonra vazgeç.
+      const r = await fetch("/api/durum", { cache: "no-store", credentials: "same-origin", signal: zamanAsimi(5000) });
+      return await r.json();
+    } catch { return null; }
+  }
+
+  function kodBicimle(v) {
+    const s = v.toUpperCase().replace(/[^0-9A-Z]/g, "").slice(0, 16);
+    return s.replace(/(.{4})(?=.)/g, "$1-");
+  }
+
+  function eslestirmeGoster() {
+    $("#uzak").hidden = true;
+    $("#eslestir").hidden = false;
+    $("#dil-degistir").addEventListener("click", () => dilSec(DIL === "tr" ? "en" : "tr"));
+    const kod = $("#kod");
+    kod.addEventListener("input", () => {
+      const once = kod.value;
+      kod.value = kodBicimle(once);
+    });
+    // QR ile gelindiyse kod adresin # kısmındadır (sunucuya gitmez); alana yaz, adresten sil.
+    const qrKod = new URLSearchParams(location.hash.slice(1)).get("k");
+    if (qrKod) {
+      history.replaceState(null, "", location.pathname + location.search);
+      kod.value = kodBicimle(qrKod);
+      $("#cihaz").focus();
+    }
+    $("#eslestir-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      hataYaz(null);
+      const ham = kod.value.replace(/-/g, "");
+      if (ham.length !== 16) { hataYaz("kod_eksik"); kod.focus(); return; }
+      const dugme = $("#eslestir-dugme");
+      const dugmeYaz = (k) => { dugme.dataset.t = k; dugme.textContent = T(k); };
+      dugme.disabled = true; dugmeYaz("eslestir_bekle");
+      try {
+        const r = await fetch("/api/eslestir", {
+          method: "POST", credentials: "same-origin", cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kod: ham, cihaz: $("#cihaz").value.trim() }),
+        });
+        const v = await r.json().catch(() => ({}));
+        if (r.ok && v.ok) { kod.value = ""; dugmeYaz("eslestir_dugme"); dugme.disabled = false; baslat(); return; }
+        if (v.hata === "bekle") hataYaz("hata_bekle", { sn: v.sn });
+        else hataYaz(v.hata === "kapali" ? "hata_kapali" : "hata_gecersiz");
+      } catch { hataYaz("hata_ag"); }
+      dugme.disabled = false; dugmeYaz("eslestir_dugme");
+    });
+  }
+
+  // ------------------------------------------------------------ uzak ekran durumu
+  const ayar = {
+    mod: localStorage.getItem("rcp.mod") || "fare",
+    hiz: parseFloat(localStorage.getItem("rcp.hiz") || "1.6"),
+    kalite: localStorage.getItem("rcp.kalite") || "oto",
+    ekran: parseInt(localStorage.getItem("rcp.ekran") || "1", 10),
+    don: localStorage.getItem("rcp.don") === "1",
+  };
+  const S = {
+    fg: 0, fy: 0, mg: 1, my: 1,       // kare boyutu ve fiziksel ekran boyutu
+    cx: -1, cy: -1, yerelT: 0,         // imleç (kare pikseli)
+    zoom: 1, ox: 0, oy: 0,             // görünüm
+    VW: 0, VH: 0, dpr: 1,
+    kirli: true, rol: "tam", bayt: 0, gecikme: 0,
+  };
+  let ws = null, kuyruk = Promise.resolve(), bekleyenDX = 0, bekleyenDY = 0, bekleyenTekerY = 0, bekleyenTekerX = 0;
+  let yenidenSayac = 0, bitti = false, pingT = null, sonPong = 0;
+  const kare = document.createElement("canvas");
+  const kctx = kare.getContext("2d");
+  const gorunum = $("#gorunum");
+  const gctx = gorunum.getContext("2d");
+
+  function gonder(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+  const kontrolVar = () => S.rol === "tam";
+
+  // ------------------------------------------------------------ görünüm geometrisi
+  const olcek = () => (S.fg ? Math.min(S.VW / S.fg, S.VH / S.fy) * S.zoom : 1);
+  function sinirla() {
+    const s = olcek(), w = S.fg * s, h = S.fy * s;
+    S.ox = w <= S.VW ? (S.VW - w) / 2 : Math.min(0, Math.max(S.VW - w, S.ox));
+    S.oy = h <= S.VH ? (S.VH - h) / 2 : Math.min(0, Math.max(S.VH - h, S.oy));
+    $("#sigdir").hidden = S.zoom <= 1.01;
+  }
+  // Elle döndürmede dokunma noktası, döndürülmüş görünümün koordinatına çevrilir.
+  const yerel = (x, y) => (ayar.don ? [y, innerWidth - x] : [x, y]);
+  const nokta = (t) => yerel(t.clientX, t.clientY);
+  function boyutla() {
+    const vv = window.visualViewport, uzak = $("#uzak");
+    uzak.classList.toggle("donuk", ayar.don);
+    $("#dondur").setAttribute("aria-pressed", String(ayar.don));
+    if (ayar.don) {
+      uzak.style.setProperty("--uzun", innerHeight + "px");
+      uzak.style.setProperty("--kisa", innerWidth + "px");
+      S.VW = innerHeight; S.VH = innerWidth;
+    } else {
+      S.VW = Math.round(vv ? vv.width : innerWidth);
+      S.VH = Math.round(vv ? vv.height : innerHeight);
+    }
+    S.dpr = Math.min(3, window.devicePixelRatio || 1);
+    gorunum.width = Math.round(S.VW * S.dpr);
+    gorunum.height = Math.round(S.VH * S.dpr);
+    gorunum.style.width = S.VW + "px";
+    gorunum.style.height = S.VH + "px";
+    sinirla();
+    S.kirli = true;
+  }
+  const ekranaGore = (x, y) => [(x - S.ox) / olcek(), (y - S.oy) / olcek()];
+  function imleciTakip() {
+    if (S.zoom <= 1.01 || S.cx < 0) return;
+    const s = olcek(), px = S.ox + S.cx * s, py = S.oy + S.cy * s, m = 0.18;
+    if (px < S.VW * m) S.ox += S.VW * m - px;
+    if (px > S.VW * (1 - m)) S.ox -= px - S.VW * (1 - m);
+    if (py < S.VH * m) S.oy += S.VH * m - py;
+    if (py > S.VH * (1 - m)) S.oy -= py - S.VH * (1 - m);
+    sinirla();
+  }
+
+  // ------------------------------------------------------------ çizim
+  function imlecCiz(x, y) {
+    const c = gctx;
+    c.save();
+    c.translate(x, y);
+    c.scale(S.dpr, S.dpr);
+    c.beginPath();
+    c.moveTo(0, 0); c.lineTo(0, 17); c.lineTo(4.2, 13); c.lineTo(7.2, 19.5); c.lineTo(9.8, 18.3); c.lineTo(6.9, 12); c.lineTo(12.4, 12); c.closePath();
+    c.fillStyle = "#fff"; c.strokeStyle = "#000"; c.lineWidth = 1.2; c.lineJoin = "round";
+    c.fill(); c.stroke();
+    c.restore();
+  }
+  function ciz() {
+    if (S.kirli) {
+      S.kirli = false;
+      const s = olcek(), d = S.dpr;
+      gctx.setTransform(1, 0, 0, 1, 0, 0);
+      gctx.fillStyle = "#0c0f0e";
+      gctx.fillRect(0, 0, gorunum.width, gorunum.height);
+      if (S.fg) {
+        gctx.imageSmoothingEnabled = true;
+        gctx.imageSmoothingQuality = s > 1 ? "low" : "high";
+        gctx.drawImage(kare, Math.round(S.ox * d), Math.round(S.oy * d), Math.round(S.fg * s * d), Math.round(S.fy * s * d));
+        if (S.cx >= 0 && S.cy >= 0 && S.cx <= S.fg && S.cy <= S.fy) imlecCiz((S.ox + S.cx * s) * d, (S.oy + S.cy * s) * d);
+      }
+    }
+    girdiBosalt();
+    requestAnimationFrame(ciz);
+  }
+
+  // ------------------------------------------------------------ kare çözme
+  async function kareIsle(buf) {
+    try {
+      const dv = new DataView(buf);
+      if (dv.getUint8(0) !== 70) return;
+      const n = dv.getUint16(1, true), fg = dv.getUint16(3, true), fy = dv.getUint16(5, true);
+      const cx = dv.getInt32(7, true), cy = dv.getInt32(11, true);
+      S.mg = dv.getUint16(15, true) || 1; S.my = dv.getUint16(17, true) || 1;
+      if (fg !== S.fg || fy !== S.fy) {
+        // İlk karede görünüm sıfırlanır; sonraki boyut değişimlerinde (otomatik kalite) yakınlaştırma korunur.
+        const ilk = !S.fg, k = ilk ? 1 : fg / S.fg;
+        if (!ilk && S.cx >= 0) { S.cx *= k; S.cy *= k; }
+        kare.width = fg; kare.height = fy; S.fg = fg; S.fy = fy;
+        if (ilk) S.zoom = 1;
+        sinirla();
+      }
+      let o = 19;
+      const isler = [];
+      for (let i = 0; i < n; i++) {
+        const x = dv.getUint16(o, true), y = dv.getUint16(o + 2, true), len = dv.getUint32(o + 8, true);
+        const blob = new Blob([new Uint8Array(buf, o + 12, len)], { type: "image/jpeg" });
+        isler.push(createImageBitmap(blob).then((b) => ({ x, y, b })));
+        o += 12 + len;
+      }
+      const parcalar = await Promise.all(isler);
+      for (const p of parcalar) { kctx.drawImage(p.b, p.x, p.y); p.b.close && p.b.close(); }
+      // Kareler yolda gecikir; son yerel hareketten sonra bir gidiş-dönüş süresi geçmeden eski imleç konumu
+      // yerel tahminin üstüne yazılırsa imleç geri zıplar.
+      if (performance.now() - S.yerelT > Math.max(250, S.gecikme * 2 + 200)) { S.cx = cx; S.cy = cy; }
+      S.kirli = true;
+    } catch (e) { /* bozuk kare: atla */ }
+    finally { gonder({ t: "ack" }); }
+  }
+
+  // ------------------------------------------------------------ bağlantı
+  function ustYaz() {
+    const g = S.gecikme;
+    const nokta = $("#durum-nokta");
+    nokta.className = "durum-nokta " + (!ws || ws.readyState !== 1 ? "kotu" : g < 90 ? "iyi" : g < 220 ? "orta" : "kotu");
+    $("#ust-metin").textContent = `${Math.round(g)} ${T("ms")} · ${(S.bayt / 1e6).toFixed(1)} ${T("mb")}`;
+    $("#o-veri").textContent = `${(S.bayt / 1e6).toFixed(1)} ${T("mb")}`;
+  }
+  function ortu(anahtar, donen, dugme) {
+    ortuK = anahtar || null;
+    $("#ortu").hidden = !anahtar;
+    $("#ortu-metin").textContent = anahtar ? T(anahtar) : "";
+    $("#ortu-donen").hidden = !donen;
+    $("#ortu-dugme").hidden = !dugme;
+  }
+  function ayarGonder() {
+    const uzun = Math.max(S.VW, S.VH) * S.dpr;
+    gonder({ t: "ayar", ekran: ayar.ekran, kalite: ayar.kalite, g: Math.round(Math.max(uzun, 960)), y: Math.round(Math.max(uzun, 960)) });
+  }
+  let yenidenT = null;
+  function yenidenPlanla(ms) { clearTimeout(yenidenT); yenidenT = setTimeout(baglan, ms); }
+  async function kapandi() {
+    clearInterval(pingT); ustYaz();
+    girdiSifirla();
+    if (bitti) return;
+    yenidenSayac++;
+    ortu("yeniden", true, false);
+    const d = await durumAl();
+    if (d && !d.giris) { location.reload(); return; }
+    yenidenPlanla(Math.min(4000, 300 * yenidenSayac));
+  }
+  // Ağ değişince eski soket sessizce ölür; iOS'ta close() da uzun süre onclose üretmeyebilir.
+  // Eski soketi bırakıp beklemeden yeniden bağlan.
+  function soketiBirak() {
+    const eski = ws; ws = null;
+    if (!eski) return;
+    eski.onopen = eski.onmessage = eski.onclose = eski.onerror = null;
+    try { eski.close(); } catch {}
+    kapandi();
+  }
+  function baglan() {
+    clearTimeout(yenidenT);
+    if (ws && ws.readyState <= 1) return;
+    bitti = false;
+    if (!navigator.onLine) { ortu("yeniden", true, false); return yenidenPlanla(1500); }
+    const p = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(`${p}//${location.host}/ws`);
+    ws.binaryType = "arraybuffer";
+    if (yenidenSayac === 0) ortu("baglaniyor", true, false);
+    ws.onopen = () => {
+      yenidenSayac = 0; ortu(null); sonPong = performance.now();
+      ayarGonder(); gonder({ t: "yenile" });
+      clearInterval(pingT);
+      pingT = setInterval(() => {
+        gonder({ t: "ping", ts: performance.now() });
+        if (performance.now() - sonPong > 7000) soketiBirak();
+        ustYaz();
+      }, 2000);
+    };
+    ws.onmessage = (e) => {
+      if (typeof e.data !== "string") {
+        S.bayt += e.data.byteLength;
+        const buf = e.data;
+        kuyruk = kuyruk.then(() => kareIsle(buf));
+        return;
+      }
+      let m; try { m = JSON.parse(e.data); } catch { return; }
+      if (m.t === "pong") { sonPong = performance.now(); S.gecikme = performance.now() - m.ts; ustYaz(); }
+      else if (m.t === "bilgi") bilgiIsle(m);
+      else if (m.t === "uyari") ortu(String(m.k), false, false);
+      else if (m.t === "kes") { bitti = true; ortu("kes_" + m.neden, false, m.neden !== "iptal" && m.neden !== "cikis"); }
+    };
+    ws.onclose = () => { ws = null; kapandi(); };
+  }
+  function bilgiIsle(m) {
+    S.rol = m.rol;
+    $("#izle-rozet").hidden = m.rol === "tam";
+    $$("[data-kontrol]").forEach((b) => { b.hidden = m.rol !== "tam"; });
+    const sec = $("#s-ekran");
+    sec.innerHTML = "";
+    for (const e of m.ekranlar) {
+      const o = document.createElement("option");
+      o.value = e.no; o.textContent = `${e.no}. ${e.g}×${e.y}`;
+      sec.appendChild(o);
+    }
+    if (!m.ekranlar.some((e) => e.no === ayar.ekran)) ayar.ekran = 1;
+    sec.value = String(ayar.ekran);
+    ayarGonder();
+  }
+  window.addEventListener("online", () => { if (!bitti) { if (ws && ws.readyState === 1) canliMi(); else baglan(); } });
+  // Uygulamaya dönünce (ya da ağ değişince) bağlantı açık görünse de ölü olabilir: ping at, 3 sn'de yanıt yoksa yeniden bağlan.
+  function canliMi() {
+    const t = performance.now();
+    gonder({ t: "ping", ts: t });
+    setTimeout(() => { if (ws && sonPong < t && !bitti) soketiBirak(); }, 3000);
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || bitti) return;
+    if (ws && ws.readyState === 1) canliMi(); else baglan();
+  });
+
+  // ------------------------------------------------------------ girdi gönderimi
+  function girdiBosalt() {
+    if (bekleyenDX || bekleyenDY) {
+      const dx = Math.trunc(bekleyenDX), dy = Math.trunc(bekleyenDY);
+      if (dx || dy) { gonder({ t: "kay", dx, dy }); bekleyenDX -= dx; bekleyenDY -= dy; }
+    }
+    if (bekleyenTekerX || bekleyenTekerY) {
+      const ty = Math.trunc(bekleyenTekerY), tx = Math.trunc(bekleyenTekerX);
+      if (ty || tx) { gonder({ t: "teker", dy: ty, dx: tx }); bekleyenTekerY -= ty; bekleyenTekerX -= tx; }
+    }
+  }
+  function girdiSifirla() { bekleyenDX = bekleyenDY = bekleyenTekerX = bekleyenTekerY = 0; }
+  function imleciKaydir(dxCss, dyCss, dt) {
+    const v = Math.hypot(dxCss, dyCss) / Math.max(dt, 1);
+    const f = ayar.hiz * Math.min(4, 0.55 + v * 1.3) * (S.mg / Math.max(S.VW, 1)) * 0.9;
+    const dx = dxCss * f, dy = dyCss * f;
+    bekleyenDX += dx; bekleyenDY += dy;
+    if (S.cx >= 0) {
+      const k = S.fg / S.mg;
+      S.cx = Math.min(S.fg, Math.max(0, S.cx + dx * k));
+      S.cy = Math.min(S.fy, Math.max(0, S.cy + dy * k));
+      S.yerelT = performance.now();
+      imleciTakip();
+      S.kirli = true;
+    }
+  }
+  function noktayaGit(x, y) {
+    const [fx, fy] = ekranaGore(x, y);
+    const cx = Math.min(S.fg, Math.max(0, fx)), cy = Math.min(S.fy, Math.max(0, fy));
+    girdiBosalt();
+    gonder({ t: "git", x: cx, y: cy });
+    S.cx = cx; S.cy = cy; S.yerelT = performance.now(); S.kirli = true;
+  }
+  const tikla = (d = "sol", e = "tik") => gonder({ t: "dugme", d, e });
+
+  // ------------------------------------------------------------ dokunma hareketleri
+  let g = null;
+  const merkez = (t) => { const a = nokta(t[0]), b = nokta(t[1]); return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; };
+  function yakinlastir(kat, mx = S.VW / 2, my = S.VH / 2) {
+    const eskiS = olcek(), fx = (mx - S.ox) / eskiS, fy = (my - S.oy) / eskiS;
+    S.zoom = Math.min(6, Math.max(1, S.zoom * kat));
+    const yeniS = olcek();
+    S.ox = mx - fx * yeniS; S.oy = my - fy * yeniS;
+    sinirla(); S.kirli = true;
+  }
+  const uzaklik = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+
+  function arayuzGizle(gizle) {
+    $("#ust").classList.toggle("gizli", gizle);
+    $("#arac").classList.toggle("gizli", gizle);
+  }
+
+  gorunum.addEventListener("touchstart", (e) => {
+    e.preventDefault();
+    gonder({ t: "canli" });
+    panelleriKapat();
+    const t = e.touches, simdi = performance.now();
+    if (t.length === 1 && !g) {
+      const [x, y] = nokta(t[0]);
+      g = { tip: "bir", x0: x, y0: y, x, y, t0: simdi, tSon: simdi, kaydi: false, surukle: false, bitti: false };
+      g.uzun = setTimeout(() => {
+        if (!g || g.tip !== "bir" || g.kaydi || !kontrolVar()) return;
+        if (ayar.mod === "fare") { girdiBosalt(); tikla("sol", "bas"); g.surukle = true; }
+        else { noktayaGit(g.x0, g.y0); tikla("sag", "tik"); g.bitti = true; }
+        if (navigator.vibrate) navigator.vibrate(15);
+      }, 450);
+    } else if (t.length === 2) {
+      if (g && g.tip === "bir") { clearTimeout(g.uzun); if (g.surukle) tikla("sol", "birak"); }
+      const [mx, my] = merkez(t);
+      g = { tip: "iki", t0: simdi, m0: [mx, my], mSon: [mx, my], d0: uzaklik(t), dSon: uzaklik(t), z0: S.zoom, tur: null };
+    } else if (t.length >= 3) {
+      if (g) clearTimeout(g.uzun);
+      g = { tip: "uc", t0: simdi };
+    }
+  }, { passive: false });
+
+  gorunum.addEventListener("touchmove", (e) => {
+    e.preventDefault();
+    if (!g) return;
+    const t = e.touches, simdi = performance.now();
+    if (g.tip === "bir" && t.length === 1) {
+      const [x, y] = nokta(t[0]), dx = x - g.x, dy = y - g.y, dt = simdi - g.tSon;
+      if (!g.kaydi && Math.hypot(x - g.x0, y - g.y0) > 8) { g.kaydi = true; if (!g.surukle) clearTimeout(g.uzun); }
+      if (g.kaydi && kontrolVar() && !g.bitti) {
+        if (ayar.mod === "fare") imleciKaydir(dx, dy, dt);
+        else {
+          if (!g.surukle) { noktayaGit(g.x0, g.y0); tikla("sol", "bas"); g.surukle = true; }
+          noktayaGit(x, y);
+        }
+      } else if (g.kaydi && !kontrolVar() && S.zoom > 1.01) {
+        S.ox += dx; S.oy += dy; sinirla(); S.kirli = true;
+      }
+      g.x = x; g.y = y; g.tSon = simdi;
+    } else if (g.tip === "iki" && t.length === 2) {
+      const [mx, my] = merkez(t), d = uzaklik(t);
+      if (!g.tur) {
+        if (Math.abs(d - g.d0) > 28) g.tur = "sikistir";
+        else if (Math.hypot(mx - g.m0[0], my - g.m0[1]) > 10) g.tur = kontrolVar() ? "teker" : "kaydir";
+      }
+      if (g.tur === "sikistir") {
+        const eskiS = olcek();
+        const [fx, fy] = [(mx - S.ox) / eskiS, (my - S.oy) / eskiS];
+        S.zoom = Math.min(6, Math.max(1, g.z0 * d / g.d0));
+        const yeniS = olcek();
+        S.ox = mx - fx * yeniS + (mx - g.mSon[0]);
+        S.oy = my - fy * yeniS + (my - g.mSon[1]);
+        sinirla(); S.kirli = true;
+      } else if (g.tur === "teker") {
+        bekleyenTekerY += (my - g.mSon[1]) * 3;
+        bekleyenTekerX -= (mx - g.mSon[0]) * 3;
+      } else if (g.tur === "kaydir") {
+        S.ox += mx - g.mSon[0]; S.oy += my - g.mSon[1]; sinirla(); S.kirli = true;
+      }
+      g.mSon = [mx, my]; g.dSon = d;
+    }
+  }, { passive: false });
+
+  function dokunmaBitti(e) {
+    e.preventDefault();
+    if (!g) return;
+    const kalan = e.touches.length, sure = performance.now() - g.t0;
+    if (g.tip === "bir") {
+      clearTimeout(g.uzun);
+      if (g.surukle) { girdiBosalt(); tikla("sol", "birak"); }
+      else if (!g.kaydi && !g.bitti && sure < 450 && kontrolVar()) {
+        if (ayar.mod === "fare") { girdiBosalt(); tikla("sol", "tik"); }
+        else { noktayaGit(g.x0, g.y0); tikla("sol", "tik"); }
+      } else if (!g.kaydi && sure < 300 && !kontrolVar()) arayuzGizle(!$("#arac").classList.contains("gizli"));
+      g = null;
+    } else if (g.tip === "iki") {
+      if (kalan === 0) {
+        if (!g.tur && sure < 350 && kontrolVar()) {
+          if (ayar.mod === "dokun") noktayaGit(g.m0[0], g.m0[1]);
+          tikla("sag", "tik");
+        }
+        g = null;
+      }
+    } else if (g.tip === "uc") {
+      if (kalan === 0) { if (sure < 400) arayuzGizle(!$("#arac").classList.contains("gizli")); g = null; }
+    }
+  }
+  gorunum.addEventListener("touchend", dokunmaBitti, { passive: false });
+  gorunum.addEventListener("touchcancel", dokunmaBitti, { passive: false });
+  document.addEventListener("gesturestart", (e) => e.preventDefault());
+
+  // Masaüstü tarayıcıda deneme için fare desteği (dokun modu gibi çalışır)
+  let fareBasili = false;
+  gorunum.addEventListener("mousedown", (e) => { if (!kontrolVar()) return; noktayaGit(...yerel(e.clientX, e.clientY)); tikla(e.button === 2 ? "sag" : "sol", "bas"); fareBasili = true; });
+  gorunum.addEventListener("mousemove", (e) => { if (fareBasili) noktayaGit(...yerel(e.clientX, e.clientY)); });
+  window.addEventListener("mouseup", (e) => { if (fareBasili) { tikla(e.button === 2 ? "sag" : "sol", "birak"); fareBasili = false; } });
+  gorunum.addEventListener("contextmenu", (e) => e.preventDefault());
+  gorunum.addEventListener("wheel", (e) => { e.preventDefault(); if (kontrolVar()) bekleyenTekerY -= e.deltaY; }, { passive: false });
+
+  // ------------------------------------------------------------ klavye
+  const kb = $("#kb");
+  const NOBET = "  ";
+  let klavyeAcik = false;
+  function klavyeAc(ac) {
+    klavyeAcik = ac;
+    $("#d-klavye").setAttribute("aria-pressed", String(ac));
+    if (ac) { kb.value = NOBET; kb.focus(); kb.setSelectionRange(NOBET.length, NOBET.length); }
+    else kb.blur();
+  }
+  kb.addEventListener("blur", () => { if (klavyeAcik) { klavyeAcik = false; $("#d-klavye").setAttribute("aria-pressed", "false"); } });
+  kb.addEventListener("beforeinput", (e) => {
+    if (!e.cancelable) return;
+    e.preventDefault();
+    const tip = e.inputType;
+    if (tip === "insertText" || tip === "insertCompositionText") { if (e.data) gonder({ t: "yazi", s: e.data }); }
+    else if (tip === "insertFromPaste" || tip === "insertReplacementText") {
+      const s = e.dataTransfer ? e.dataTransfer.getData("text/plain") : e.data;
+      if (s) gonder({ t: "yazi", s: s.slice(0, 500) });
+    }
+    else if (tip === "insertLineBreak" || tip === "insertParagraph") gonder({ t: "tus", k: "enter", ek: [] });
+    else if (tip === "deleteContentBackward") gonder({ t: "tus", k: "backspace", ek: [] });
+    else if (tip === "deleteContentForward") gonder({ t: "tus", k: "delete", ek: [] });
+    else if (tip === "deleteWordBackward") gonder({ t: "tus", k: "backspace", ek: ["ctrl"] });
+  });
+  kb.addEventListener("input", () => {
+    const v = kb.value;
+    if (v === NOBET) return;
+    if (v.startsWith(NOBET)) { const s = v.slice(NOBET.length); if (s) gonder({ t: "yazi", s }); }
+    else for (let i = v.length; i < NOBET.length; i++) gonder({ t: "tus", k: "backspace", ek: [] });
+    kb.value = NOBET;
+  });
+  const OZEL = { Enter: "enter", Backspace: "backspace", Tab: "tab", Escape: "esc", ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Delete: "delete", Home: "home", End: "end", PageUp: "pgup", PageDown: "pgdn" };
+  kb.addEventListener("keydown", (e) => {
+    const ek = [];
+    if (e.ctrlKey || e.metaKey) ek.push("ctrl");
+    if (e.altKey) ek.push("alt");
+    if (OZEL[e.key]) { e.preventDefault(); if (e.shiftKey) ek.push("shift"); gonder({ t: "tus", k: OZEL[e.key], ek }); }
+    else if (ek.length && e.key.length === 1 && /[a-z0-9]/i.test(e.key)) { e.preventDefault(); gonder({ t: "tus", k: e.key.toLowerCase(), ek }); }
+  });
+
+  // ------------------------------------------------------------ araç çubuğu ve paneller
+  function panelleriKapat() {
+    $$(".panel").forEach((p) => { p.hidden = true; });
+    $("#d-tuslar").setAttribute("aria-expanded", "false");
+    $("#d-ayar").setAttribute("aria-expanded", "false");
+  }
+  function panelAc(id, dugme) {
+    const acik = !$(id).hidden;
+    panelleriKapat();
+    if (!acik) { $(id).hidden = false; dugme.setAttribute("aria-expanded", "true"); }
+  }
+  function modYaz() {
+    $("#mod-yazi").textContent = ayar.mod === "fare" ? T("mod_fare") : T("mod_dokun");
+    $("#ipucu").textContent = ayar.mod === "fare" ? T("ipucu_fare") : T("ipucu_dokun");
+  }
+
+  function aracKur() {
+    $("#d-klavye").addEventListener("click", () => klavyeAc(!klavyeAcik));
+    $("#d-mod").addEventListener("click", () => { ayar.mod = ayar.mod === "fare" ? "dokun" : "fare"; localStorage.setItem("rcp.mod", ayar.mod); modYaz(); });
+    $("#d-sag").addEventListener("click", () => tikla("sag", "tik"));
+    $("#d-tuslar").addEventListener("click", (e) => panelAc("#p-tuslar", e.currentTarget));
+    $("#d-ayar").addEventListener("click", (e) => panelAc("#p-ayar", e.currentTarget));
+    $$("[data-kapat]").forEach((b) => b.addEventListener("click", panelleriKapat));
+    $("#sigdir").addEventListener("click", () => { S.zoom = 1; sinirla(); S.kirli = true; });
+    const odak = () => (ayar.mod === "fare" && S.cx >= 0 ? [S.ox + S.cx * olcek(), S.oy + S.cy * olcek()] : [S.VW / 2, S.VH / 2]);
+    $("#yakinlas").addEventListener("click", () => yakinlastir(1.4, ...odak()));
+    $("#uzaklas").addEventListener("click", () => yakinlastir(1 / 1.4, ...odak()));
+    $("#dondur").addEventListener("click", () => {
+      ayar.don = !ayar.don; localStorage.setItem("rcp.don", ayar.don ? "1" : "0");
+      S.zoom = 1; boyutla(); ayarGonder();
+    });
+
+    $$("[data-deg]").forEach((b) => {
+      b.setAttribute("aria-pressed", "false");
+      b.addEventListener("click", () => {
+        const bas = b.getAttribute("aria-pressed") !== "true";
+        b.setAttribute("aria-pressed", String(bas));
+        gonder({ t: "degistirici", k: b.dataset.deg, bas });
+      });
+    });
+    $$("[data-tus]").forEach((b) => b.addEventListener("click", () => gonder({ t: "tus", k: b.dataset.tus, ek: [] })));
+    $$("[data-kombo]").forEach((b) => b.addEventListener("click", () => {
+      const p = b.dataset.kombo.split("+");
+      gonder({ t: "tus", k: p.pop(), ek: p });
+    }));
+
+    const dil = $("#s-dil");
+    dil.value = DIL;
+    dil.addEventListener("change", () => dilSec(dil.value));
+    const kal = $("#s-kalite"), hiz = $("#s-hiz"), ek = $("#s-ekran");
+    kal.value = ayar.kalite;
+    hiz.value = String(ayar.hiz);
+    $("#o-hiz").textContent = ayar.hiz.toFixed(1) + "×";
+    kal.addEventListener("change", () => { ayar.kalite = kal.value; localStorage.setItem("rcp.kalite", ayar.kalite); ayarGonder(); });
+    hiz.addEventListener("input", () => { ayar.hiz = parseFloat(hiz.value); localStorage.setItem("rcp.hiz", hiz.value); $("#o-hiz").textContent = ayar.hiz.toFixed(1) + "×"; });
+    ek.addEventListener("change", () => { ayar.ekran = parseInt(ek.value, 10); localStorage.setItem("rcp.ekran", ek.value); ayarGonder(); });
+    $("#cikis").addEventListener("click", async () => {
+      if (!confirm(T("cikis_onay"))) return;
+      bitti = true;
+      try { await fetch("/api/cikis", { method: "POST", credentials: "same-origin" }); } catch {}
+      location.reload();
+    });
+    $("#ortu-dugme").addEventListener("click", () => { ortu(null); baglan(); });
+    modYaz();
+  }
+
+  // ------------------------------------------------------------ başlangıç
+  function uzakGoster() {
+    $("#eslestir").hidden = true;
+    $("#uzak").hidden = false;
+    // Odaklanan bir öğe kapsayıcıyı kaydırmasın; görünüm her zaman 0,0'da kalır.
+    $("#uzak").addEventListener("scroll", (e) => { e.target.scrollLeft = 0; e.target.scrollTop = 0; });
+    boyutla();
+    (window.visualViewport || window).addEventListener("resize", () => { boyutla(); ayarGonder(); });
+    aracKur();
+    requestAnimationFrame(ciz);
+    baglan();
+  }
+
+  async function baslat() {
+    metinleriYaz();
+    const d = await durumAl();
+    if (d && d.giris && location.hash) history.replaceState(null, "", location.pathname + location.search);
+    if (d && d.giris) uzakGoster();
+    else eslestirmeGoster();
+  }
+  let basladi = false;
+  const ilk = () => { if (!basladi) { basladi = true; baslat(); } };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", ilk); else ilk();
+})();

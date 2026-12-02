@@ -1,0 +1,266 @@
+"""Erişim kodları, cihazlar, hız sınırı ve denetim kaydı.
+
+İlkeler:
+- Kodlar ve cihaz anahtarları diskte asla açık durmaz; yalnızca HMAC-SHA256 özetleri saklanır.
+- Kodlar 80 bit, cihaz anahtarları 256 bit rastgeledir; tahminle bulunamaz.
+- Denetim kaydına kod ya da anahtar yazılmaz.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+AYAR_KLASORU = Path(os.environ.get("APPDATA", str(Path.home()))) / "RemoteControlYourPC"
+AYAR_DOSYASI = AYAR_KLASORU / "ayar.json"
+KAYIT_DOSYASI = AYAR_KLASORU / "denetim.jsonl"
+
+# Karışmaması için 0/O, 1/I/L, U yok (Crockford tabanı).
+ALFABE = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+ROLLER = ("tam", "izle")
+KOD_OMRU_SN = {"1s": 3600, "24s": 86400, "7g": 7 * 86400}
+OTURUM_OMRU_SN = {"1s": 3600, "1g": 86400, "7g": 7 * 86400, "30g": 30 * 86400}
+
+_kilit = threading.RLock()
+
+
+def _simdi() -> int:
+    return int(time.time())
+
+
+def _klasoru_hazirla() -> None:
+    yeni = not AYAR_KLASORU.exists()
+    AYAR_KLASORU.mkdir(parents=True, exist_ok=True)
+    if yeni and os.name == "nt":
+        # Klasöre yalnızca bu Windows kullanıcısı erişebilsin.
+        kullanici = os.environ.get("USERNAME", "")
+        if kullanici:
+            subprocess.run(
+                ["icacls", str(AYAR_KLASORU), "/inheritance:r", "/grant:r", f"{kullanici}:(OI)(CI)F"],
+                capture_output=True,
+                creationflags=0x08000000,
+            )
+
+
+def kod_bicimle(ham: str) -> str:
+    """Kullanıcının yazdığı kodu tek biçime getirir (boşluk, tire, küçük harf, karışan harfler)."""
+    s = ham.upper().replace("-", "").replace(" ", "")
+    s = s.replace("O", "0").replace("I", "1").replace("L", "1").replace("U", "V")
+    return s
+
+
+class Depo:
+    def __init__(self) -> None:
+        _klasoru_hazirla()
+        self.v = self._yukle()
+
+    # --- dosya ---
+    def _yukle(self) -> dict:
+        if AYAR_DOSYASI.exists():
+            v = json.loads(AYAR_DOSYASI.read_text(encoding="utf-8"))
+        else:
+            v = {}
+        v.setdefault("gizli", secrets.token_hex(32))
+        v.setdefault("kodlar", {})
+        v.setdefault("cihazlar", {})
+        v.setdefault("eslestirme_acik", True)
+        v.setdefault("izinli_tailscale_hesaplari", [])
+        v.setdefault("bosta_kes_dk", 30)
+        return v
+
+    def kaydet(self) -> None:
+        with _kilit:
+            gecici = AYAR_DOSYASI.with_suffix(".tmp")
+            gecici.write_text(json.dumps(self.v, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(gecici, AYAR_DOSYASI)
+
+    def _ozet(self, deger: str) -> str:
+        return hmac.new(bytes.fromhex(self.v["gizli"]), deger.encode(), hashlib.sha256).hexdigest()
+
+    # --- kodlar ---
+    def kod_olustur(self, etiket: str, rol: str, kod_omru: str, oturum_omru: str, tek_kullanim: bool = True) -> str:
+        if rol not in ROLLER or kod_omru not in KOD_OMRU_SN or oturum_omru not in OTURUM_OMRU_SN:
+            raise ValueError("geçersiz seçenek")
+        etiket = (etiket or "").strip()[:40] or "İsimsiz"
+        ham = "".join(secrets.choice(ALFABE) for _ in range(16))  # 16 x 5 bit = 80 bit
+        kid = secrets.token_hex(6)
+        with _kilit:
+            self.v["kodlar"][kid] = {
+                "ozet": self._ozet(ham),
+                "etiket": etiket,
+                "rol": rol,
+                "olusma": _simdi(),
+                "bitis": _simdi() + KOD_OMRU_SN[kod_omru],
+                "oturum_omru": OTURUM_OMRU_SN[oturum_omru],
+                "tek": bool(tek_kullanim),
+                "kullanim": 0,
+            }
+            self.kaydet()
+        denetim("kod_olusturuldu", etiket=etiket, rol=rol, kid=kid)
+        return "-".join(ham[i:i + 4] for i in range(0, 16, 4))
+
+    def kod_sil(self, kid: str) -> bool:
+        with _kilit:
+            k = self.v["kodlar"].pop(kid, None)
+            self.kaydet()
+        if k:
+            denetim("kod_silindi", etiket=k["etiket"], kid=kid)
+        return bool(k)
+
+    def kodu_kullan(self, ham: str, cihaz_adi: str, kaynak: str) -> tuple[str, dict] | None:
+        """Kod geçerliyse yeni cihaz kaydı açar ve (cihaz anahtarı, cihaz) döner."""
+        s = kod_bicimle(ham)
+        if len(s) != 16 or any(c not in ALFABE for c in s):
+            return None
+        ozet = self._ozet(s)
+        with _kilit:
+            self._temizle()
+            bulunan = None
+            for kid, k in self.v["kodlar"].items():
+                if hmac.compare_digest(k["ozet"], ozet):
+                    bulunan = (kid, k)
+            if not bulunan:
+                return None
+            kid, k = bulunan
+            anahtar = secrets.token_urlsafe(32)
+            cid = secrets.token_hex(6)
+            cihaz = {
+                "ozet": self._ozet(anahtar),
+                "ad": (cihaz_adi or "").strip()[:40] or "Telefon",
+                "etiket": k["etiket"],
+                "rol": k["rol"],
+                "olusma": _simdi(),
+                "bitis": _simdi() + k["oturum_omru"],
+                "son": _simdi(),
+                "kaynak": kaynak[:80],
+            }
+            self.v["cihazlar"][cid] = cihaz
+            k["kullanim"] += 1
+            if k["tek"]:
+                del self.v["kodlar"][kid]
+            self.kaydet()
+        denetim("eslesti", etiket=cihaz["etiket"], cihaz=cihaz["ad"], rol=cihaz["rol"], cid=cid, kaynak=kaynak)
+        return f"{cid}.{anahtar}", dict(cihaz, id=cid)
+
+    # --- cihazlar ---
+    def cihaz_dogrula(self, jeton: str | None) -> dict | None:
+        if not jeton or "." not in jeton or len(jeton) > 200:
+            return None
+        cid, anahtar = jeton.split(".", 1)
+        with _kilit:
+            c = self.v["cihazlar"].get(cid)
+            if not c:
+                return None
+            if not hmac.compare_digest(c["ozet"], self._ozet(anahtar)):
+                return None
+            if c["bitis"] < _simdi():
+                return None
+            if _simdi() - c.get("son", 0) > 300:
+                c["son"] = _simdi()
+                self.kaydet()
+            return dict(c, id=cid)
+
+    def cihaz_dogrula_id(self, cid: str) -> bool:
+        with _kilit:
+            c = self.v["cihazlar"].get(cid)
+            return bool(c) and c["bitis"] > _simdi()
+
+    def cihaz_sil(self, cid: str) -> bool:
+        with _kilit:
+            c = self.v["cihazlar"].pop(cid, None)
+            self.kaydet()
+        if c:
+            denetim("cihaz_kaldirildi", cihaz=c["ad"], etiket=c["etiket"], cid=cid)
+        return bool(c)
+
+    def hepsini_sil(self) -> None:
+        with _kilit:
+            self.v["cihazlar"] = {}
+            self.v["kodlar"] = {}
+            self.kaydet()
+        denetim("hepsi_kaldirildi")
+
+    def _temizle(self) -> None:
+        t = _simdi()
+        self.v["kodlar"] = {k: v for k, v in self.v["kodlar"].items() if v["bitis"] > t}
+        self.v["cihazlar"] = {k: v for k, v in self.v["cihazlar"].items() if v["bitis"] > t}
+
+    def ozet_liste(self) -> dict:
+        with _kilit:
+            self._temizle()
+            return {
+                "kodlar": [
+                    {"id": k, **{a: v[a] for a in ("etiket", "rol", "olusma", "bitis", "tek", "kullanim", "oturum_omru")}}
+                    for k, v in self.v["kodlar"].items()
+                ],
+                "cihazlar": [
+                    {"id": k, **{a: v[a] for a in ("ad", "etiket", "rol", "olusma", "bitis", "son", "kaynak")}}
+                    for k, v in self.v["cihazlar"].items()
+                ],
+                "eslestirme_acik": self.v["eslestirme_acik"],
+            }
+
+
+class HizSiniri:
+    """Yanlış kod denemelerini kaynağa göre ve toplamda sınırlar; ceza süresi katlanır."""
+
+    def __init__(self, kaynak_basi: int = 5, toplam: int = 20, pencere: int = 900) -> None:
+        self.kaynak_basi, self.toplam, self.pencere = kaynak_basi, toplam, pencere
+        self.hatalar: dict[str, list[float]] = {}
+        self.ceza: dict[str, tuple[float, int]] = {}
+
+    def _kirp(self, anahtar: str) -> list[float]:
+        t = time.time()
+        lst = [x for x in self.hatalar.get(anahtar, []) if t - x < self.pencere]
+        self.hatalar[anahtar] = lst
+        return lst
+
+    def bekleme(self, kaynak: str) -> int:
+        t = time.time()
+        for a in (kaynak, "*"):
+            bitis, _ = self.ceza.get(a, (0, 0))
+            if bitis > t:
+                return int(bitis - t) + 1
+        return 0
+
+    def hata(self, kaynak: str) -> None:
+        t = time.time()
+        for a, sinir in ((kaynak, self.kaynak_basi), ("*", self.toplam)):
+            lst = self._kirp(a)
+            lst.append(t)
+            if len(lst) >= sinir:
+                _, kat = self.ceza.get(a, (0, 0))
+                self.ceza[a] = (t + 60 * (2 ** min(kat, 6)), kat + 1)  # 1 dk, 2 dk, ... 64 dk
+                self.hatalar[a] = []
+
+    def basari(self, kaynak: str) -> None:
+        self.hatalar.pop(kaynak, None)
+
+
+def denetim(olay: str, **alanlar) -> None:
+    satir = {"zaman": time.strftime("%Y-%m-%d %H:%M:%S"), "olay": olay, **alanlar}
+    try:
+        _klasoru_hazirla()
+        with _kilit, open(KAYIT_DOSYASI, "a", encoding="utf-8") as f:
+            f.write(json.dumps(satir, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def son_kayitlar(n: int = 60) -> list[dict]:
+    if not KAYIT_DOSYASI.exists():
+        return []
+    satirlar = KAYIT_DOSYASI.read_text(encoding="utf-8").splitlines()[-n:]
+    out = []
+    for s in reversed(satirlar):
+        try:
+            out.append(json.loads(s))
+        except ValueError:
+            pass
+    return out

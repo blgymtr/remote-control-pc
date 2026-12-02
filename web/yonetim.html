@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="tr" data-radius="sharp">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>remote-control-your-pc</title>
+<link rel="icon" href="/static/ikon-192.png">
+<link rel="stylesheet" href="/static/fonts/fonts.css">
+<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/yonetim.css">
+<script src="/static/dil.js" defer></script>
+<script src="/static/qr.js" defer></script>
+<script src="/static/yonetim.js" defer></script>
+</head>
+<body class="yonetim">
+<div class="y-kap">
+  <header class="y-bas">
+    <div class="y-ust">
+      <p class="marka"><span class="marka-isaret" aria-hidden="true"></span><span data-t="y_marka"></span></p>
+      <select id="y-dil" class="y-dil" aria-label="Dil · Language"><option value="tr">Türkçe</option><option value="en">English</option></select>
+    </div>
+    <h1 data-t="y_baslik"></h1>
+    <p class="alt" data-t="y_alt"></p>
+  </header>
+
+  <section class="y-kart" aria-labelledby="h-durum">
+    <h2 id="h-durum" data-t="y_durum"></h2>
+    <dl class="y-durum">
+      <div><dt data-t="y_ts"></dt><dd id="ts-durum">—</dd></div>
+      <div><dt data-t="y_ts_adres"></dt><dd id="ts-adres" class="mono">—</dd></div>
+      <div><dt data-t="y_eslestirme"></dt><dd><label class="anahtar"><input type="checkbox" id="eslestirme"><span id="eslestirme-yazi"></span></label></dd></div>
+    </dl>
+    <div class="y-dugmeler">
+      <button class="btn btn--secondary" id="kes" type="button" data-t="y_kes"></button>
+      <button class="btn btn--tehlike" id="kilitle" type="button" data-t="y_kilitle"></button>
+    </div>
+  </section>
+
+  <section class="y-kart" aria-labelledby="h-kod">
+    <h2 id="h-kod" data-t="y_kod_baslik"></h2>
+    <form id="kod-form" class="y-form">
+      <label class="alan"><span class="alan-etiket" data-t="y_kimin_icin"></span><input id="k-etiket" maxlength="40" data-ph="y_kimin_ornek" required></label>
+      <label class="alan"><span class="alan-etiket" data-t="y_yetki"></span>
+        <select id="k-rol"><option value="tam" data-t="y_rol_tam"></option><option value="izle" data-t="y_rol_izle"></option></select></label>
+      <label class="alan"><span class="alan-etiket" data-t="y_kod_omru"></span>
+        <select id="k-kod-omru"><option value="1s" data-t="y_1s"></option><option value="24s" selected data-t="y_24s"></option><option value="7g" data-t="y_7g"></option></select></label>
+      <label class="alan"><span class="alan-etiket" data-t="y_oturum_omru"></span>
+        <select id="k-oturum"><option value="1s" data-t="y_1s"></option><option value="1g" data-t="y_1g"></option><option value="7g" data-t="y_7g"></option><option value="30g" selected data-t="y_30g"></option></select></label>
+      <label class="kutu"><input type="checkbox" id="k-tek" checked> <span data-t="y_tek"></span></label>
+      <button class="btn btn--primary" type="submit" data-t="y_kod_olustur"></button>
+    </form>
+    <div class="y-yeni-kod" id="yeni-kod" hidden>
+      <p class="alan-etiket" data-t="y_kod_uyari"></p>
+      <div class="y-kod-ic">
+        <div class="y-qr" id="yeni-kod-qr" aria-hidden="true"></div>
+        <div>
+          <p class="kod-buyuk mono" id="yeni-kod-metin"></p>
+          <p class="y-qr-not" id="yeni-kod-qr-not"></p>
+        </div>
+      </div>
+      <button class="btn btn--secondary" id="kopyala" type="button" data-t="y_kopyala"></button>
+    </div>
+  </section>
+
+  <section class="y-kart" aria-labelledby="h-bag">
+    <h2 id="h-bag" data-t="y_bagli_baslik"></h2>
+    <table class="y-tablo"><thead><tr><th data-t="y_cihaz"></th><th data-t="y_kimin"></th><th data-t="y_yetki"></th><th data-t="y_ne_zamandir"></th><th data-t="y_ts_hesap"></th><th></th></tr></thead><tbody id="t-bag"></tbody></table>
+  </section>
+
+  <section class="y-kart" aria-labelledby="h-cihaz">
+    <h2 id="h-cihaz" data-t="y_cihazlar_baslik"></h2>
+    <table class="y-tablo"><thead><tr><th data-t="y_cihaz"></th><th data-t="y_kimin"></th><th data-t="y_yetki"></th><th data-t="y_son_gorulme"></th><th data-t="y_bitis"></th><th></th></tr></thead><tbody id="t-cihaz"></tbody></table>
+  </section>
+
+  <section class="y-kart" aria-labelledby="h-bekleyen">
+    <h2 id="h-bekleyen" data-t="y_kodlar_baslik"></h2>
+    <table class="y-tablo"><thead><tr><th data-t="y_kimin_icin"></th><th data-t="y_yetki"></th><th data-t="y_kod_bitis"></th><th data-t="y_kullanim"></th><th></th></tr></thead><tbody id="t-kod"></tbody></table>
+  </section>
+
+  <section class="y-kart" aria-labelledby="h-kayit">
+    <h2 id="h-kayit" data-t="y_kayit_baslik"></h2>
+    <table class="y-tablo y-tablo--kayit"><thead><tr><th data-t="y_zaman"></th><th data-t="y_olay"></th><th data-t="y_ayrinti"></th></tr></thead><tbody id="t-kayit"></tbody></table>
+  </section>
+</div>
+</body>
+</html>

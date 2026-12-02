@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="tr" data-radius="sharp">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#161c1a">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Remote PC">
+<title>remote-control-your-pc</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/ikon-192.png">
+<link rel="apple-touch-icon" href="/static/ikon-180.png">
+<link rel="stylesheet" href="/static/fonts/fonts.css">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/dil.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+
+<!-- Eşleştirme -->
+<main id="eslestir" class="sayfa" hidden>
+  <div class="eslestir-ic">
+    <div class="eslestir-ust">
+      <p class="marka"><span class="marka-isaret" aria-hidden="true"></span><span data-t="marka"></span></p>
+      <button class="dil-dugme" id="dil-degistir" type="button" data-t="diger_dil"></button>
+    </div>
+    <h1 data-t="eslestir_baslik"></h1>
+    <p class="alt" data-t="eslestir_alt"></p>
+    <form id="eslestir-form" novalidate>
+      <label class="alan">
+        <span class="alan-etiket" data-t="kod_etiket"></span>
+        <input id="kod" class="kod-girdi" inputmode="text" autocomplete="one-time-code" autocapitalize="characters"
+               autocorrect="off" spellcheck="false" maxlength="19" placeholder="XXXX-XXXX-XXXX-XXXX" required>
+      </label>
+      <label class="alan">
+        <span class="alan-etiket" data-t="cihaz_etiket"></span>
+        <input id="cihaz" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="40" data-ph="cihaz_ornek">
+      </label>
+      <p id="eslestir-hata" class="hata" role="alert" hidden></p>
+      <button class="btn btn--primary btn--tam" id="eslestir-dugme" type="submit" data-t="eslestir_dugme"></button>
+    </form>
+    <p class="not"><span class="kilit" aria-hidden="true"></span><span data-t="guvenlik_notu"></span></p>
+  </div>
+</main>
+
+<!-- Uzak ekran -->
+<section id="uzak" class="uzak" hidden>
+  <canvas id="gorunum" data-al="uzak_ekran"></canvas>
+
+  <header class="ust" id="ust">
+    <span class="durum-nokta" id="durum-nokta" aria-hidden="true"></span>
+    <span class="ust-metin" id="ust-metin"></span>
+    <span class="rozet" id="izle-rozet" hidden data-t="izle_rozet"></span>
+    <span class="bosluk"></span>
+    <button class="ust-dugme" id="sigdir" type="button" hidden data-t="yakinlik_sifirla"></button>
+    <button class="ust-dugme ust-dugme--ikon" id="uzaklas" type="button" data-al="uzaklas">−</button>
+    <button class="ust-dugme ust-dugme--ikon" id="yakinlas" type="button" data-al="yakinlas">+</button>
+    <button class="ust-dugme" id="dondur" type="button" data-t="dondur"></button>
+  </header>
+
+  <nav class="arac" id="arac" data-al="kontroller">
+    <button class="arac-dugme" id="d-klavye" type="button" data-kontrol>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="1"/><path d="M6 9.5h1M9.5 9.5h1M13 9.5h1M16.5 9.5h1M6 12.5h1M9.5 12.5h1M13 12.5h1M16.5 12.5h1M8 15.5h8"/></svg>
+      <span data-t="klavye"></span>
+    </button>
+    <button class="arac-dugme" id="d-mod" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5l11 7.2-4.9 1.1 2.9 5.9-2.4 1.2-2.9-5.9L6 16.4z"/></svg>
+      <span id="mod-yazi"></span>
+    </button>
+    <button class="arac-dugme" id="d-sag" type="button" data-kontrol>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 3v7M12 10h6"/></svg>
+      <span data-t="sag_tik"></span>
+    </button>
+    <button class="arac-dugme" id="d-tuslar" type="button" data-kontrol aria-expanded="false" aria-controls="p-tuslar">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7.5" height="7.5"/><rect x="13.5" y="3" width="7.5" height="7.5"/><rect x="3" y="13.5" width="7.5" height="7.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5"/></svg>
+      <span data-t="kisayol"></span>
+    </button>
+    <button class="arac-dugme" id="d-ayar" type="button" aria-expanded="false" aria-controls="p-ayar">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+      <span data-t="ayarlar"></span>
+    </button>
+  </nav>
+
+  <div class="panel" id="p-tuslar" hidden>
+    <div class="panel-bas"><span data-t="kisayol"></span><button class="ust-dugme" type="button" data-kapat data-t="kapat"></button></div>
+    <div class="tus-satir">
+      <button class="tus tus--deg" type="button" data-deg="ctrl">Ctrl</button>
+      <button class="tus tus--deg" type="button" data-deg="alt">Alt</button>
+      <button class="tus tus--deg" type="button" data-deg="shift">Shift</button>
+      <button class="tus tus--deg" type="button" data-deg="win">Win</button>
+    </div>
+    <div class="tus-izgara">
+      <button class="tus" type="button" data-tus="esc">Esc</button>
+      <button class="tus" type="button" data-tus="tab">Tab</button>
+      <button class="tus" type="button" data-tus="up">↑</button>
+      <button class="tus" type="button" data-tus="backspace">⌫</button>
+      <button class="tus" type="button" data-tus="enter">Enter</button>
+      <button class="tus" type="button" data-tus="left">←</button>
+      <button class="tus" type="button" data-tus="down">↓</button>
+      <button class="tus" type="button" data-tus="right">→</button>
+      <button class="tus" type="button" data-tus="delete">Del</button>
+      <button class="tus" type="button" data-tus="home">Home</button>
+      <button class="tus" type="button" data-tus="end">End</button>
+      <button class="tus" type="button" data-tus="pgup">PgUp</button>
+      <button class="tus" type="button" data-tus="pgdn">PgDn</button>
+      <button class="tus" type="button" data-tus="f5">F5</button>
+      <button class="tus" type="button" data-tus="f11">F11</button>
+      <button class="tus" type="button" data-tus="printscreen">PrtSc</button>
+    </div>
+    <div class="tus-izgara tus-izgara--kombo">
+      <button class="tus" type="button" data-kombo="ctrl+c">Ctrl C</button>
+      <button class="tus" type="button" data-kombo="ctrl+v">Ctrl V</button>
+      <button class="tus" type="button" data-kombo="ctrl+z">Ctrl Z</button>
+      <button class="tus" type="button" data-kombo="ctrl+a">Ctrl A</button>
+      <button class="tus" type="button" data-kombo="alt+tab">Alt Tab</button>
+      <button class="tus" type="button" data-kombo="win+d">Win D</button>
+      <button class="tus" type="button" data-kombo="alt+f4">Alt F4</button>
+      <button class="tus" type="button" data-kombo="ctrl+shift+esc" data-t="gorev_yon"></button>
+    </div>
+    <div class="tus-satir">
+      <button class="tus" type="button" data-tus="voldown" data-al="ses_kis_al" data-t="ses_kis"></button>
+      <button class="tus" type="button" data-tus="mute" data-t="sessiz"></button>
+      <button class="tus" type="button" data-tus="volup" data-al="ses_ac_al" data-t="ses_ac"></button>
+      <button class="tus" type="button" data-tus="playpause" data-al="oynat">⏯</button>
+    </div>
+  </div>
+
+  <div class="panel" id="p-ayar" hidden>
+    <div class="panel-bas"><span data-t="ayarlar"></span><button class="ust-dugme" type="button" data-kapat data-t="kapat"></button></div>
+    <label class="alan">
+      <span class="alan-etiket" data-t="ayar_dil"></span>
+      <select id="s-dil"><option value="tr">Türkçe</option><option value="en">English</option></select>
+    </label>
+    <label class="alan">
+      <span class="alan-etiket" data-t="ayar_ekran"></span>
+      <select id="s-ekran"></select>
+    </label>
+    <label class="alan">
+      <span class="alan-etiket" data-t="ayar_kalite"></span>
+      <select id="s-kalite">
+        <option value="oto" data-t="kalite_oto"></option>
+        <option value="dusuk" data-t="kalite_dusuk"></option>
+        <option value="orta" data-t="kalite_orta"></option>
+        <option value="yuksek" data-t="kalite_yuksek"></option>
+      </select>
+    </label>
+    <label class="alan">
+      <span class="alan-etiket"><span data-t="ayar_hassasiyet"></span> <output id="o-hiz"></output></span>
+      <input id="s-hiz" type="range" min="0.6" max="3.5" step="0.1">
+    </label>
+    <p class="veri"><span data-t="ayar_veri"></span> <strong id="o-veri">0 MB</strong></p>
+    <p class="ipucu" id="ipucu"></p>
+    <button class="btn btn--secondary btn--tam" id="cikis" type="button" data-t="cikis"></button>
+  </div>
+
+  <div class="ortu" id="ortu" hidden>
+    <div class="ortu-ic">
+      <span class="donen" id="ortu-donen" aria-hidden="true"></span>
+      <p id="ortu-metin"></p>
+      <button class="btn btn--primary" id="ortu-dugme" type="button" hidden data-t="tekrar_baglan"></button>
+    </div>
+  </div>
+
+  <textarea id="kb" class="kb" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-al="klavye_girisi"></textarea>
+</section>
+
+</body>
+</html>
