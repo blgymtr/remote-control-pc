@@ -49,6 +49,12 @@ def _kodlayici_ac(ad: str, g: int, y: int, bit: int):
     if ad == "h264_nvenc":
         c.options = {"preset": "p1", "tune": "ull", "zerolatency": "1", "delay": "0", "rc": "cbr",
                      "forced-idr": "1", "profile": "high"}
+    elif ad == "h264_amf":
+        c.options = {"usage": "ultralowlatency", "quality": "speed", "rc": "cbr"}
+    elif ad == "h264_qsv":
+        c.options = {"preset": "veryfast", "look_ahead": "0"}
+    elif ad == "h264_mf":
+        c.options = {"rate_control": "cbr", "scenario": "live_streaming"}
     else:
         c.options = {"preset": "ultrafast", "tune": "zerolatency", "forced-idr": "1"}
     c.open()
@@ -63,9 +69,13 @@ def var() -> bool:
     with _kilit:
         if _kodlayici_adi is None:
             _kodlayici_adi = ""
-            for ad in ("h264_nvenc", "libx264"):
+            for ad in ("h264_nvenc", "h264_amf", "h264_qsv", "h264_mf", "libx264"):
                 try:
-                    _kodlayici_ac(ad, 640, 360, 500_000)
+                    k = _kodlayici_ac(ad, 640, 360, 500_000)
+                    try:
+                        k.close()
+                    except Exception:
+                        pass
                     _kodlayici_adi = ad
                     break
                 except Exception:

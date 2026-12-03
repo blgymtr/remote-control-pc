@@ -73,6 +73,8 @@
     <span class="rozet" id="izle-rozet" hidden data-t="izle_rozet"></span>
     <span class="bosluk"></span>
     <button class="ust-dugme" id="sigdir" type="button" hidden data-t="yakinlik_sifirla"></button>
+    <button class="ust-dugme" id="d-ekran" type="button" hidden data-al="ekran_degistir"></button>
+    <button class="ust-dugme" id="d-sistem" type="button" aria-expanded="false" aria-controls="p-sistem" data-t="sistem_dugme"></button>
     <button class="ust-dugme ust-dugme--ikon" id="uzaklas" type="button" data-al="uzaklas">−</button>
     <button class="ust-dugme ust-dugme--ikon" id="yakinlas" type="button" data-al="yakinlas">+</button>
     <button class="ust-dugme ust-dugme--ikon" id="d-ses" type="button" aria-pressed="false" data-al="ses_aktar">
@@ -191,7 +193,55 @@
       <button class="ust-dugme ust-dugme--ikon" id="dosya-yukari" type="button" data-al="ust_klasor">↑</button>
       <span class="dosya-yol-metin" id="dosya-yol"></span>
     </div>
+    <div class="dosya-arac">
+      <input type="search" id="dosya-ara" autocomplete="off" autocorrect="off" spellcheck="false" data-ph="dosya_ara">
+      <button class="tus" id="dosya-sirala" type="button" data-t="dosya_sirala_ad"></button>
+    </div>
     <ul class="dosya-liste" id="dosya-liste"></ul>
+  </div>
+
+  <div class="panel" id="p-sistem" hidden>
+    <div class="panel-bas"><span data-t="sistem_baslik"></span><button class="ust-dugme" type="button" data-kapat data-t="kapat"></button></div>
+    <div class="sis-izgara" id="sis-izgara">
+      <div class="sis-kart"><span data-t="sis_cpu"></span><strong id="sis-cpu">—</strong></div>
+      <div class="sis-kart"><span data-t="sis_ram"></span><strong id="sis-ram">—</strong></div>
+      <div class="sis-kart"><span data-t="sis_ag"></span><strong id="sis-ag">—</strong></div>
+      <div class="sis-kart" id="sis-gpu-k" hidden><span data-t="sis_gpu"></span><strong id="sis-gpu">—</strong></div>
+      <div class="sis-kart" id="sis-pil-k" hidden><span data-t="sis_pil"></span><strong id="sis-pil">—</strong></div>
+    </div>
+
+    <div class="sis-bolum" data-kontrol>
+      <p class="alan-etiket" data-t="pano_baslik"></p>
+      <textarea id="pano-metin" class="pano-metin" rows="2" autocomplete="off" spellcheck="false" data-ph="pano_ph"></textarea>
+      <div class="pano-dugmeler">
+        <button class="tus" id="pano-al" type="button" data-t="pano_al"></button>
+        <button class="tus" id="pano-gonder" type="button" data-t="pano_gonder"></button>
+        <button class="tus tus--vurgu" id="pano-yapistir" type="button" data-t="pano_yapistir"></button>
+      </div>
+    </div>
+
+    <div class="sis-bolum" data-kontrol>
+      <p class="alan-etiket" data-t="komut_baslik"></p>
+      <div class="komut-izgara" id="komut-izgara"></div>
+    </div>
+
+    <div class="sis-bolum" data-kontrol>
+      <p class="alan-etiket" data-t="guc_baslik"></p>
+      <div class="tus-satir">
+        <button class="tus" type="button" data-guc="ekran_kapat" data-t="guc_ekran"></button>
+        <button class="tus" type="button" data-guc="kilitle" data-t="guc_kilitle"></button>
+        <button class="tus" type="button" data-guc="uyku" data-t="guc_uyku"></button>
+        <button class="tus tus--tehlike" type="button" data-guc="yeniden_baslat" data-t="guc_yeniden"></button>
+      </div>
+      <div class="guc-zamanli">
+        <span class="guc-etiket" data-t="guc_zamanli_etiket"></span>
+        <button class="tus" type="button" data-guc="zamanli_kapat" data-dk="15">15m</button>
+        <button class="tus" type="button" data-guc="zamanli_kapat" data-dk="30">30m</button>
+        <button class="tus" type="button" data-guc="zamanli_kapat" data-dk="60">60m</button>
+        <button class="tus tus--tehlike" id="guc-iptal" type="button" data-guc="zamanli_iptal" data-t="guc_iptal" hidden></button>
+      </div>
+      <p class="guc-durum" id="guc-durum" hidden></p>
+    </div>
   </div>
 
   <div class="panel" id="p-ayar" hidden>

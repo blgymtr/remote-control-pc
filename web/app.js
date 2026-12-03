@@ -457,19 +457,26 @@
   }
   function bilgiIsle(m) {
     S.rol = m.rol;
+    S.ekranlar = m.ekranlar || [];
     $("#izle-rozet").hidden = m.rol === "tam";
     $$("[data-kontrol]").forEach((b) => { b.hidden = m.rol !== "tam"; });
     if (m.rol !== "tam" && !$("#p-dosya").hidden) panelleriKapat();
     const sec = $("#s-ekran");
     sec.innerHTML = "";
-    for (const e of m.ekranlar) {
+    for (const e of S.ekranlar) {
       const o = document.createElement("option");
       o.value = e.no; o.textContent = `${e.no}. ${e.g}×${e.y}`;
       sec.appendChild(o);
     }
-    if (!m.ekranlar.some((e) => e.no === ayar.ekran)) ayar.ekran = 1;
+    if (!S.ekranlar.some((e) => e.no === ayar.ekran)) ayar.ekran = 1;
     sec.value = String(ayar.ekran);
+    ekranDugmeYaz();
     ayarGonder();
+  }
+  function ekranDugmeYaz() {
+    const b = $("#d-ekran"), liste = S.ekranlar || [];
+    b.hidden = liste.length <= 1;
+    if (liste.length > 1) b.textContent = `${ayar.ekran}/${liste.length}`;
   }
   window.addEventListener("online", () => { if (!bitti) { if (ws && ws.readyState === 1) canliMi(); else baglan(); } });
   // Uygulamaya dönünce (ya da ağ değişince) bağlantı açık görünse de ölü olabilir: ping at, 3 sn'de yanıt yoksa yeniden bağlan.
@@ -723,6 +730,8 @@
     $("#d-tuslar").setAttribute("aria-expanded", "false");
     $("#d-ayar").setAttribute("aria-expanded", "false");
     $("#d-dosya").setAttribute("aria-expanded", "false");
+    $("#d-sistem").setAttribute("aria-expanded", "false");
+    sistemDurdur();
   }
   function panelAc(id, dugme) {
     const acik = !$(id).hidden;
@@ -741,7 +750,19 @@
     $("#d-tuslar").addEventListener("click", (e) => panelAc("#p-tuslar", e.currentTarget));
     $("#d-ayar").addEventListener("click", (e) => panelAc("#p-ayar", e.currentTarget));
     $("#d-dosya").addEventListener("click", (e) => { panelAc("#p-dosya", e.currentTarget); if (!$("#p-dosya").hidden) dosyaAc(); });
+    $("#d-sistem").addEventListener("click", (e) => { panelAc("#p-sistem", e.currentTarget); if (!$("#p-sistem").hidden) sistemAc(); });
+    $("#d-ekran").addEventListener("click", () => {
+      const liste = S.ekranlar || [];
+      if (liste.length <= 1) return;
+      const i = liste.findIndex((x) => x.no === ayar.ekran);
+      ayar.ekran = liste[(i + 1) % liste.length].no;
+      localStorage.setItem("rcp.ekran", String(ayar.ekran));
+      $("#s-ekran").value = String(ayar.ekran);
+      ekranDugmeYaz();
+      ayarGonder();
+    });
     dosyaKur();
+    sistemKur();
     hizliKur();
     $("#d-ses").addEventListener("click", sesDugme);
     const yay = $("#s-yayin");
@@ -784,7 +805,7 @@
     $("#o-hiz").textContent = ayar.hiz.toFixed(1) + "×";
     kal.addEventListener("change", () => { ayar.kalite = kal.value; localStorage.setItem("rcp.kalite", ayar.kalite); ayarGonder(); });
     hiz.addEventListener("input", () => { ayar.hiz = parseFloat(hiz.value); localStorage.setItem("rcp.hiz", hiz.value); $("#o-hiz").textContent = ayar.hiz.toFixed(1) + "×"; });
-    ek.addEventListener("change", () => { ayar.ekran = parseInt(ek.value, 10); localStorage.setItem("rcp.ekran", ek.value); ayarGonder(); });
+    ek.addEventListener("change", () => { ayar.ekran = parseInt(ek.value, 10); localStorage.setItem("rcp.ekran", ek.value); ekranDugmeYaz(); ayarGonder(); });
     $("#cikis").addEventListener("click", async () => {
       if (!confirm(T("cikis_onay"))) return;
       bitti = true;
@@ -926,7 +947,7 @@
   });
 
   // ------------------------------------------------------------ dosya aktarımı (yalnız tam rol)
-  const DOSYA = { yol: "", kokler: null };
+  const DOSYA = { yol: "", kokler: null, ogeler: [], kesik: false, sira: localStorage.getItem("rcp.dsira") || "ad" };
   const boyYaz = (b) => (b < 1024 ? b + " B" : b < 1048576 ? (b / 1024).toFixed(0) + " KB" : b < 1073741824 ? (b / 1048576).toFixed(1) + " MB" : (b / 1073741824).toFixed(2) + " GB");
   function dosyaDurum(metin, hata = false) {
     const el = $("#dosya-durum");
@@ -959,22 +980,20 @@
       x.send(f);
     }).finally(() => { $("#dosya-ilerleme").hidden = true; $("#dosya-cubuk").style.width = "0"; });
   }
-  async function dosyaListe(yol) {
+  function dosyaCiz() {
     const liste = $("#dosya-liste");
-    let v = null;
-    try {
-      const r = await fetch("/api/dosya/liste?yol=" + encodeURIComponent(yol), { credentials: "same-origin", cache: "no-store" });
-      v = await r.json(); if (!r.ok) v = null;
-    } catch {}
     liste.textContent = "";
-    if (!v) { const li = document.createElement("li"); li.className = "bos"; li.textContent = T("klasor_hata"); liste.appendChild(li); return; }
-    DOSYA.yol = v.yol;
-    $("#dosya-yol").textContent = "\u200e" + v.yol;
-    $("#dosya-yukari").disabled = !v.ust;
-    $("#dosya-yukari").dataset.yol = v.ust;
-    for (const o of v.ogeler) {
+    const filtre = ($("#dosya-ara").value || "").trim().toLowerCase();
+    let ogeler = DOSYA.ogeler.slice();
+    if (filtre) ogeler = ogeler.filter((o) => o.ad.toLowerCase().includes(filtre));
+    ogeler.sort((a, b) => {
+      if (a.k !== b.k) return a.k ? -1 : 1;
+      if (DOSYA.sira === "yeni") return (b.t || 0) - (a.t || 0) || a.ad.localeCompare(b.ad);
+      return a.ad.localeCompare(b.ad, undefined, { sensitivity: "base" });
+    });
+    for (const o of ogeler) {
       const li = document.createElement("li");
-      const tam = v.yol.replace(/\\$/, "") + "\\" + o.ad;
+      const tam = DOSYA.yol.replace(/\\$/, "") + "\\" + o.ad;
       let el;
       if (o.k) {
         el = document.createElement("button"); el.type = "button";
@@ -991,8 +1010,22 @@
       if (!o.k) { const b = document.createElement("span"); b.className = "dosya-boy"; b.textContent = boyYaz(o.b); el.appendChild(b); }
       li.appendChild(el); liste.appendChild(li);
     }
-    if (!v.ogeler.length) { const li = document.createElement("li"); li.className = "bos"; li.textContent = T("klasor_bos"); liste.appendChild(li); }
-    if (v.kesik) { const li = document.createElement("li"); li.className = "bos"; li.textContent = T("klasor_kesik"); liste.appendChild(li); }
+    if (!ogeler.length) { const li = document.createElement("li"); li.className = "bos"; li.textContent = T("klasor_bos"); liste.appendChild(li); }
+    if (DOSYA.kesik) { const li = document.createElement("li"); li.className = "bos"; li.textContent = T("klasor_kesik"); liste.appendChild(li); }
+  }
+  async function dosyaListe(yol) {
+    const liste = $("#dosya-liste");
+    let v = null;
+    try {
+      const r = await fetch("/api/dosya/liste?yol=" + encodeURIComponent(yol), { credentials: "same-origin", cache: "no-store" });
+      v = await r.json(); if (!r.ok) v = null;
+    } catch {}
+    if (!v) { liste.textContent = ""; const li = document.createElement("li"); li.className = "bos"; li.textContent = T("klasor_hata"); liste.appendChild(li); return; }
+    DOSYA.yol = v.yol; DOSYA.ogeler = v.ogeler || []; DOSYA.kesik = !!v.kesik;
+    $("#dosya-yol").textContent = "\u200e" + v.yol;
+    $("#dosya-yukari").disabled = !v.ust;
+    $("#dosya-yukari").dataset.yol = v.ust;
+    dosyaCiz();
   }
   async function dosyaAc() {
     if (!DOSYA.kokler) {
@@ -1016,6 +1049,10 @@
       if (ind) dosyaListe(ind.yol);
     }
   }
+  function dosyaSiraYaz() {
+    const b = $("#dosya-sirala"), k = DOSYA.sira === "yeni" ? "dosya_sirala_yeni" : "dosya_sirala_ad";
+    b.dataset.t = k; b.textContent = T(k);
+  }
   function dosyaKur() {
     const girdi = $("#dosya-girdi");
     girdi.addEventListener("change", async () => {
@@ -1025,6 +1062,131 @@
       if (DOSYA.yol) dosyaListe(DOSYA.yol);
     });
     $("#dosya-yukari").addEventListener("click", (e) => { const y = e.currentTarget.dataset.yol; if (y) dosyaListe(y); });
+    $("#dosya-ara").addEventListener("input", dosyaCiz);
+    $("#dosya-sirala").addEventListener("click", () => {
+      DOSYA.sira = DOSYA.sira === "ad" ? "yeni" : "ad";
+      localStorage.setItem("rcp.dsira", DOSYA.sira);
+      dosyaSiraYaz(); dosyaCiz();
+    });
+    dosyaSiraYaz();
+  }
+
+  // ------------------------------------------------------------ sistem durumu, pano, hızlı komutlar, güç
+  let sisT = null;
+  function sistemDurdur() { clearInterval(sisT); sisT = null; }
+  async function sistemYenile() {
+    try {
+      const r = await fetch("/api/sistem", { credentials: "same-origin", cache: "no-store" });
+      if (!r.ok) return;
+      const v = await r.json();
+      $("#sis-cpu").textContent = `${v.cpu.toFixed(0)}%`;
+      $("#sis-ram").textContent = `${v.ram.yuzde}% · ${v.ram.kullanilan_gb}/${v.ram.toplam_gb}G`;
+      $("#sis-ag").textContent = `↓${v.ag.in_mbs.toFixed(1)} ↑${v.ag.out_mbs.toFixed(1)} MB/s`;
+      const gk = $("#sis-gpu-k");
+      if (v.gpu) {
+        gk.hidden = false;
+        $("#sis-gpu").textContent = `${v.gpu.yuzde}% · ${v.gpu.sicaklik}°C`;
+      } else gk.hidden = true;
+      const pk = $("#sis-pil-k");
+      if (v.pil) {
+        pk.hidden = false;
+        $("#sis-pil").textContent = `${v.pil.yuzde}%` + (v.pil.sarj ? ` (${T("sis_sarj")})` : "");
+      } else pk.hidden = true;
+      gucZamanliYaz(v.kapatma_bitis);
+    } catch {}
+  }
+  function gucZamanliYaz(bitis) {
+    const d = $("#guc-durum"), ip = $("#guc-iptal");
+    if (bitis && bitis > Date.now() / 1000) {
+      const dk = Math.max(1, Math.ceil((bitis - Date.now() / 1000) / 60));
+      d.textContent = T("guc_kalan", { dk }); d.hidden = false; ip.hidden = false;
+    } else {
+      d.hidden = true; ip.hidden = true;
+    }
+  }
+  async function komutlariYukle() {
+    if (!kontrolVar()) return;
+    const kap = $("#komut-izgara");
+    try {
+      const r = await fetch("/api/komutlar", { credentials: "same-origin", cache: "no-store" });
+      if (!r.ok) return;
+      const liste = (await r.json()).komutlar || [];
+      kap.textContent = "";
+      if (!liste.length) { const p = document.createElement("p"); p.className = "bos"; p.textContent = T("komut_yok"); kap.appendChild(p); return; }
+      for (const k of liste) {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "tus"; b.textContent = k.ad;
+        b.addEventListener("click", async () => {
+          gonder({ t: "canli" });
+          try {
+            const rr = await fetch("/api/komut-calistir", {
+              method: "POST", credentials: "same-origin", cache: "no-store",
+              headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: k.id }),
+            });
+            balon(T(rr.ok ? "komut_tamam" : "komut_hata", { ad: k.ad }));
+          } catch { balon(T("komut_hata", { ad: k.ad })); }
+        });
+        kap.appendChild(b);
+      }
+    } catch {}
+  }
+  function sistemAc() {
+    sistemYenile();
+    komutlariYukle();
+    sistemDurdur();
+    sisT = setInterval(sistemYenile, 2000);
+  }
+  function sistemKur() {
+    const alan = $("#pano-metin");
+    $("#pano-al").addEventListener("click", async () => {
+      try {
+        const r = await fetch("/api/pano", { credentials: "same-origin", cache: "no-store" });
+        if (!r.ok) throw new Error();
+        const v = await r.json();
+        alan.value = v.metin || "";
+        if (!alan.value) { balon(T("pano_bos")); return; }
+        try { await navigator.clipboard.writeText(alan.value); } catch {}
+        balon(T("pano_alindi"));
+      } catch { balon(T("pano_hata")); }
+    });
+    const panoGonder = async (yapistir) => {
+      gonder({ t: "canli" });
+      try {
+        const r = await fetch("/api/pano", {
+          method: "POST", credentials: "same-origin", cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ metin: alan.value, yapistir }),
+        });
+        balon(T(r.ok ? (yapistir ? "pano_yapistirildi" : "pano_gonderildi") : "pano_hata"));
+      } catch { balon(T("pano_hata")); }
+    };
+    $("#pano-gonder").addEventListener("click", () => panoGonder(false));
+    $("#pano-yapistir").addEventListener("click", () => panoGonder(true));
+
+    $$("[data-guc]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const eylem = b.dataset.guc, dk = parseInt(b.dataset.dk || "0", 10);
+        if (eylem === "kilitle" && !confirm(T("guc_onay_kilitle"))) return;
+        if (eylem === "uyku" && !confirm(T("guc_onay_uyku"))) return;
+        if (eylem === "yeniden_baslat" && !confirm(T("guc_onay_yeniden"))) return;
+        if (eylem === "zamanli_kapat" && !confirm(T("guc_onay_zamanli", { dk }))) return;
+        try {
+          const r = await fetch("/api/guc", {
+            method: "POST", credentials: "same-origin", cache: "no-store",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ eylem, dk }),
+          });
+          const v = await r.json().catch(() => ({}));
+          if (!r.ok || !v.ok) { balon(T("pano_hata")); return; }
+          if (eylem === "zamanli_kapat") { gucZamanliYaz(v.kapatma_bitis); balon(T("guc_tamam_zamanli", { dk })); }
+          else if (eylem === "zamanli_iptal") { gucZamanliYaz(null); balon(T("guc_tamam_iptal")); }
+          else if (eylem === "ekran_kapat") balon(T("guc_tamam_ekran"));
+          else if (eylem === "kilitle") balon(T("guc_tamam_kilitle"));
+          else if (eylem === "uyku") balon(T("guc_tamam_uyku"));
+          else if (eylem === "yeniden_baslat") balon(T("guc_tamam_yeniden"));
+        } catch {}
+      });
+    });
   }
 
   // ------------------------------------------------------------ başlangıç

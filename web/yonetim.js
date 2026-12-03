@@ -33,7 +33,7 @@
     td.colSpan = n; td.className = "bos"; td.textContent = metin; tr.appendChild(td); tbody.appendChild(tr);
   }
 
-  let adresler = [], sonKod = null;
+  let adresler = [], sonKod = null, komutlar = [];
   function qrYaz() {
     const kutu = $("#yeni-kod-qr");
     kutu.textContent = "";
@@ -81,6 +81,18 @@
       dugme(tr, T("y_sil"), async () => { await api("/api/kod-sil", { id: k.id }); yenile(); });
       tk.appendChild(tr);
     }
+    komutlar = v.hizli_komutlar || [];
+    const tkm = $("#t-komut"); tkm.innerHTML = "";
+    if (!komutlar.length) bosSatir(tkm, 4, T("y_komut_yok"));
+    for (const k of komutlar) {
+      const tr = document.createElement("tr");
+      hucre(tr, k.ad); hucre(tr, T("y_komut_tur_" + k.tur)); hucre(tr, k.deger, "mono");
+      dugme(tr, T("y_sil"), async () => {
+        await api("/api/komutlar", { komutlar: komutlar.filter((x) => x.id !== k.id) });
+        yenile();
+      });
+      tkm.appendChild(tr);
+    }
     const kay = await api("/api/kayit");
     const tl = $("#t-kayit"); tl.innerHTML = "";
     for (const s of kay) {
@@ -119,6 +131,14 @@
     $("#kilitle").addEventListener("click", async () => {
       if (!confirm(T("y_kilitle_onay"))) return;
       await api("/api/kilitle", {}); sonKod = null; qrYaz(); $("#yeni-kod").hidden = true; yenile();
+    });
+    $("#komut-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const ad = $("#km-ad").value.trim(), tur = $("#km-tur").value, deger = $("#km-deger").value.trim();
+      if (!ad || !deger) return;
+      await api("/api/komutlar", { komutlar: [...komutlar, { ad, tur, deger }] });
+      $("#km-ad").value = ""; $("#km-deger").value = "";
+      yenile();
     });
     yenile();
     setInterval(yenile, 4000);

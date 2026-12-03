@@ -25,7 +25,16 @@ KAYIT_DOSYASI = AYAR_KLASORU / "denetim.jsonl"
 ALFABE = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 ROLLER = ("tam", "izle")
 KOD_OMRU_SN = {"1s": 3600, "24s": 86400, "7g": 7 * 86400}
-OTURUM_OMRU_SN = {"1s": 3600, "1g": 86400, "7g": 7 * 86400, "30g": 30 * 86400}
+OTURUM_OMRU_SN = {"1s": 3600, "1g": 86400, "7g": 7 * 86400, "30g": 30 * 86400, "365g": 365 * 86400}
+KOMUT_TURLERI = ("kombo", "klasor", "komut")
+VARSAYILAN_KOMUTLAR = [
+    {"id": "sekme_ileri", "ad": "Ctrl+Tab", "tur": "kombo", "deger": "ctrl+tab"},
+    {"id": "sekme_kapat", "ad": "Ctrl+W", "tur": "kombo", "deger": "ctrl+w"},
+    {"id": "sekme_ac", "ad": "Ctrl+Shift+T", "tur": "kombo", "deger": "ctrl+shift+t"},
+    {"id": "indirilenler", "ad": "İndirilenler", "tur": "klasor", "deger": "indirilenler"},
+]
+KAYIT_MAX_BAYT = 2 * 1024 * 1024
+KAYIT_TUT_SATIR = 2000
 
 _kilit = threading.RLock()
 
@@ -75,6 +84,7 @@ class Depo:
         v.setdefault("eslestirme_acik", True)
         v.setdefault("izinli_tailscale_hesaplari", [])
         v.setdefault("bosta_kes_dk", 30)
+        v.setdefault("hizli_komutlar", [dict(k) for k in VARSAYILAN_KOMUTLAR])
         # Bu bilgisayarın kalıcı kimlik kodu: telefon QR ile gelince gösterilir, yönetim panelindekiyle karşılaştırılır.
         if "pc_kod" not in v:
             ham = "".join(secrets.choice(ALFABE) for _ in range(6))
@@ -229,6 +239,35 @@ class Depo:
         self.v["kodlar"] = {k: v for k, v in self.v["kodlar"].items() if v["bitis"] > t}
         self.v["cihazlar"] = {k: v for k, v in self.v["cihazlar"].items() if v["bitis"] > t}
 
+    def komutlar(self) -> list[dict]:
+        with _kilit:
+            return [dict(k) for k in self.v.get("hizli_komutlar", [])]
+
+    def komut_bul(self, kid: str) -> dict | None:
+        with _kilit:
+            for k in self.v.get("hizli_komutlar", []):
+                if k.get("id") == kid:
+                    return dict(k)
+        return None
+
+    def komutlari_kaydet(self, liste: list[dict]) -> list[dict]:
+        temiz: list[dict] = []
+        for oge in liste[:30]:
+            if not isinstance(oge, dict):
+                continue
+            ad = str(oge.get("ad", "")).strip()[:40]
+            tur = str(oge.get("tur", "")).strip()
+            deger = str(oge.get("deger", "")).strip()[:300]
+            if not ad or tur not in KOMUT_TURLERI or not deger:
+                continue
+            kid = str(oge.get("id", "")).strip()[:24] or secrets.token_hex(4)
+            temiz.append({"id": kid, "ad": ad, "tur": tur, "deger": deger})
+        with _kilit:
+            self.v["hizli_komutlar"] = temiz
+            self.kaydet()
+        denetim("komutlar_guncellendi", adet=len(temiz))
+        return temiz
+
     def ozet_liste(self) -> dict:
         with _kilit:
             self._temizle()
@@ -242,6 +281,7 @@ class Depo:
                     for k, v in self.v["cihazlar"].items()
                 ],
                 "eslestirme_acik": self.v["eslestirme_acik"],
+                "hizli_komutlar": [dict(k) for k in self.v.get("hizli_komutlar", [])],
             }
 
 
@@ -293,8 +333,14 @@ def denetim(olay: str, **alanlar) -> None:
     satir = {"zaman": time.strftime("%Y-%m-%d %H:%M:%S"), "olay": olay, **alanlar}
     try:
         _klasoru_hazirla()
-        with _kilit, open(KAYIT_DOSYASI, "a", encoding="utf-8") as f:
-            f.write(json.dumps(satir, ensure_ascii=False) + "\n")
+        with _kilit:
+            with open(KAYIT_DOSYASI, "a", encoding="utf-8") as f:
+                f.write(json.dumps(satir, ensure_ascii=False) + "\n")
+            if KAYIT_DOSYASI.exists() and KAYIT_DOSYASI.stat().st_size > KAYIT_MAX_BAYT:
+                satirlar = KAYIT_DOSYASI.read_text(encoding="utf-8").splitlines()[-KAYIT_TUT_SATIR:]
+                gecici = KAYIT_DOSYASI.with_suffix(".tmp")
+                gecici.write_text("\n".join(satirlar) + "\n", encoding="utf-8")
+                os.replace(gecici, KAYIT_DOSYASI)
     except OSError:
         pass
 

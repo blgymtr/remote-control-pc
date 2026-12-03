@@ -64,6 +64,7 @@ import dosya as aktarim  # noqa: E402  (rcp.dosya() yardımcıyla ad çakışmas
 import ekran  # noqa: E402
 import parlaklik  # noqa: E402
 import ses  # noqa: E402
+import sistem  # noqa: E402
 import video  # noqa: E402
 import girdi  # noqa: E402
 from bant import Bant  # noqa: E402
@@ -209,7 +210,7 @@ def koruma(port: int):
         giris = istek.headers.get("Tailscale-User-Login")
         yerel_host = host.startswith(("127.0.0.1", "localhost"))
         if port == UZAK_PORT and hesaplar and (giris not in hesaplar) and (giris or not yerel_host):
-            denetim("hesap_reddedildi", hesap=giris[:80])
+            denetim("hesap_reddedildi", hesap=(giris or "-")[:80])
             return web.Response(status=403)
         if istek.method not in ("GET", "HEAD") or istek.path.endswith("/ws"):
             koken = istek.headers.get("Origin")
@@ -741,6 +742,89 @@ async def u_dosya_yukle(istek):
     return web.json_response({"ok": True, "ad": hedef.name})
 
 
+# ---------------------------------------------------------------- sistem, güç, pano ve hızlı komutlar
+
+async def u_sistem(istek):
+    if not oturum(istek):
+        return web.Response(status=401)
+    return web.json_response(await asyncio.to_thread(sistem.durum))
+
+
+async def u_guc(istek):
+    c = tam_oturum(istek)
+    v = await json_oku(istek)
+    eylem = str(v.get("eylem", ""))[:24]
+    dk = int(_sayi(v.get("dk"), 0, 720, 0))
+    sonuc = await asyncio.to_thread(sistem.guc, eylem, dk)
+    if sonuc.get("ok"):
+        denetim("guc", cihaz=c["ad"], etiket=c["etiket"], eylem=eylem, **({"dk": dk} if dk else {}))
+    return web.json_response(sonuc, status=200 if sonuc.get("ok") else 400)
+
+
+async def u_pano_oku(istek):
+    tam_oturum(istek)
+    metin = await asyncio.to_thread(sistem.pano_oku)
+    return web.json_response({"metin": metin})
+
+
+async def u_pano_yaz(istek):
+    c = tam_oturum(istek)
+    v = await json_oku(istek, sinir=131072)
+    metin = str(v.get("metin", ""))
+    yapistir = bool(v.get("yapistir"))
+    ok = await asyncio.to_thread(sistem.pano_yaz, metin)
+    if ok and yapistir:
+        girdi.tus("v", ["ctrl"])
+    if ok:
+        denetim("pano_gonderildi", cihaz=c["ad"], etiket=c["etiket"], uzunluk=len(metin))
+    return web.json_response({"ok": ok})
+
+
+async def u_komutlar(istek):
+    tam_oturum(istek)
+    return web.json_response({"komutlar": depo.komutlar()})
+
+
+def _komut_uygula(k: dict) -> bool:
+    tur, deger = k.get("tur"), str(k.get("deger", "")).strip()
+    if not deger:
+        return False
+    if tur == "kombo":
+        parcalar = [p.strip().lower() for p in deger.split("+") if p.strip()]
+        if not parcalar:
+            return False
+        girdi.tus(parcalar[-1], parcalar[:-1])
+        return True
+    if tur == "klasor":
+        if deger in ("masaustu", "indirilenler", "belgeler", "resimler"):
+            hedef = str(aktarim.bilinen_klasor(deger))
+        elif deger == "ev":
+            hedef = str(Path.home())
+        else:
+            hedef = deger
+        os.startfile(hedef)
+        return True
+    if tur == "komut":
+        subprocess.Popen(deger, shell=True, creationflags=0x08000000)
+        return True
+    return False
+
+
+async def u_komut_calistir(istek):
+    c = tam_oturum(istek)
+    v = await json_oku(istek)
+    k = depo.komut_bul(str(v.get("id", "")))
+    if not k:
+        return web.json_response({"ok": False, "hata": "yok"}, status=404)
+    try:
+        ok = await asyncio.to_thread(_komut_uygula, k)
+    except Exception:
+        ok = False
+    if ok:
+        denetim("komut_calistirildi", cihaz=c["ad"], etiket=c["etiket"], komut=k["ad"])
+    return web.json_response({"ok": ok}, status=200 if ok else 500)
+
+
 # ---------------------------------------------------------------- yönetim paneli
 
 # Açılış anahtarı tek kullanımlıktır: kullanılınca yenisi üretilip dosyaya yazılır (tarayıcı geçmişindeki
@@ -858,6 +942,15 @@ async def y_kayit(istek):
     return web.json_response(son_kayitlar(80))
 
 
+@y_gerekli
+async def y_komutlar(istek):
+    v = await json_oku(istek, sinir=16384)
+    liste = v.get("komutlar")
+    if not isinstance(liste, list):
+        return web.json_response({"hata": "gecersiz"}, status=400)
+    return web.json_response({"ok": True, "komutlar": depo.komutlari_kaydet(liste)})
+
+
 # ---------------------------------------------------------------- başlatma
 
 def uzak_uygulama() -> web.Application:
@@ -874,6 +967,12 @@ def uzak_uygulama() -> web.Application:
     app.router.add_get("/api/dosya/liste", u_dosya_liste)
     app.router.add_get("/api/dosya/indir", u_dosya_indir)
     app.router.add_post("/api/dosya/yukle", u_dosya_yukle)
+    app.router.add_get("/api/sistem", u_sistem)
+    app.router.add_post("/api/guc", u_guc)
+    app.router.add_get("/api/pano", u_pano_oku)
+    app.router.add_post("/api/pano", u_pano_yaz)
+    app.router.add_get("/api/komutlar", u_komutlar)
+    app.router.add_post("/api/komut-calistir", u_komut_calistir)
     app.router.add_static("/static", WEB, follow_symlinks=False)
     return app
 
@@ -889,6 +988,7 @@ def yonetim_uygulama() -> web.Application:
     app.router.add_post("/api/kes", y_kes)
     app.router.add_post("/api/kilitle", y_kilitle)
     app.router.add_post("/api/eslestirme", y_eslestirme)
+    app.router.add_post("/api/komutlar", y_komutlar)
     app.router.add_static("/static", WEB, follow_symlinks=False)
     return app
 

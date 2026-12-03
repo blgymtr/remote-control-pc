@@ -40,42 +40,82 @@ class SesYayin:
         self._kanal = 2
         self._oran = 48000
         self._pts = 0
+        self._aygit_adi = ""
+        self._dur = threading.Event()
         self.hata: str | None = None
+
+    def _ac(self) -> bool:
+        try:
+            self._pa = pyaudio.PyAudio()
+            aygit = self._pa.get_default_wasapi_loopback()
+            self._aygit_adi = str(aygit.get("name") or "")
+            self._kanal = max(1, int(aygit["maxInputChannels"]))
+            self._oran = int(aygit["defaultSampleRate"])
+            # Çok kanallı (5.1/7.1) hoparlörde de doğru düzen; dönüştürücü stereoya indirger.
+            duzen = _DUZEN.get(self._kanal, "stereo")
+            if self.bicim == OPUS:
+                k = av.CodecContext.create("libopus", "w")
+                k.sample_rate = 48000
+                k.layout = "stereo"
+                k.format = "s16"
+                k.bit_rate = 96000
+                k.options = {"application": "audio", "frame_duration": "20", "vbr": "on"}
+                k.open()
+                self._kod = k
+                self._donustur = av.AudioResampler(format="s16", layout="stereo", rate=48000, frame_size=960)
+            else:
+                self._donustur = av.AudioResampler(format="s16", layout="mono", rate=24000, frame_size=480)
+            self._duzen = duzen
+            self._akis = self._pa.open(format=pyaudio.paInt16, channels=self._kanal, rate=self._oran, input=True,
+                                       input_device_index=aygit["index"], frames_per_buffer=self._oran // 50,
+                                       stream_callback=self._geldi)
+            self._akis.start_stream()
+            return True
+        except Exception:
+            self._kapat()
+            return False
 
     def baslat(self) -> bool:
         if not var():
             self.hata = "ses_yok"
             return False
+        self._dur.clear()
         with _kilit:
+            ok = self._ac()
+        if not ok:
+            self.hata = "ses_yok"
+            return False
+        threading.Thread(target=self._izle, name="ses-izle", daemon=True).start()
+        return True
+
+    def _izle(self) -> None:
+        """Varsayılan ses çıkış aygıtı değişirse (kulaklık/hoparlör) akışı sessizce yeniler."""
+        while not self._dur.wait(2.5):
+            pa_test = None
             try:
-                self._pa = pyaudio.PyAudio()
-                aygit = self._pa.get_default_wasapi_loopback()
-                self._kanal = max(1, int(aygit["maxInputChannels"]))
-                self._oran = int(aygit["defaultSampleRate"])
-                # Çok kanallı (5.1/7.1) hoparlörde de doğru düzen; dönüştürücü stereoya indirger.
-                duzen = _DUZEN[self._kanal]
-                if self.bicim == OPUS:
-                    k = av.CodecContext.create("libopus", "w")
-                    k.sample_rate = 48000
-                    k.layout = "stereo"
-                    k.format = "s16"
-                    k.bit_rate = 96000
-                    k.options = {"application": "audio", "frame_duration": "20", "vbr": "on"}
-                    k.open()
-                    self._kod = k
-                    self._donustur = av.AudioResampler(format="s16", layout="stereo", rate=48000, frame_size=960)
-                else:
-                    self._donustur = av.AudioResampler(format="s16", layout="mono", rate=24000, frame_size=480)
-                self._duzen = duzen
-                self._akis = self._pa.open(format=pyaudio.paInt16, channels=self._kanal, rate=self._oran, input=True,
-                                           input_device_index=aygit["index"], frames_per_buffer=self._oran // 50,
-                                           stream_callback=self._geldi)
-                self._akis.start_stream()
-                return True
+                pa_test = pyaudio.PyAudio()
+                yeni = str(pa_test.get_default_wasapi_loopback().get("name") or "")
             except Exception:
-                self.hata = "ses_yok"
-                self._kapat()
-                return False
+                yeni = ""
+            finally:
+                if pa_test is not None:
+                    try:
+                        pa_test.terminate()
+                    except Exception:
+                        pass
+            if self._dur.is_set():
+                return
+            with _kilit:
+                if self._dur.is_set():
+                    return
+                aktif = False
+                try:
+                    aktif = bool(self._akis is not None and self._akis.is_active())
+                except Exception:
+                    aktif = False
+                if (yeni and yeni != self._aygit_adi) or not aktif:
+                    self._kapat()
+                    self._ac()
 
     def _geldi(self, veri, sayi, _zaman, _durum):
         try:
@@ -109,5 +149,6 @@ class SesYayin:
         self._akis = self._pa = self._kod = self._donustur = None
 
     def durdur(self) -> None:
+        self._dur.set()
         with _kilit:
             self._kapat()

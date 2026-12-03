@@ -47,7 +47,7 @@
       <label class="alan"><span class="alan-etiket" data-t="y_kod_omru"></span>
         <select id="k-kod-omru"><option value="1s" data-t="y_1s"></option><option value="24s" selected data-t="y_24s"></option><option value="7g" data-t="y_7g"></option></select></label>
       <label class="alan"><span class="alan-etiket" data-t="y_oturum_omru"></span>
-        <select id="k-oturum"><option value="1s" data-t="y_1s"></option><option value="1g" data-t="y_1g"></option><option value="7g" data-t="y_7g"></option><option value="30g" selected data-t="y_30g"></option></select></label>
+        <select id="k-oturum"><option value="1s" data-t="y_1s"></option><option value="1g" data-t="y_1g"></option><option value="7g" data-t="y_7g"></option><option value="30g" selected data-t="y_30g"></option><option value="365g" data-t="y_365g"></option></select></label>
       <label class="kutu"><input type="checkbox" id="k-tek" checked> <span data-t="y_tek"></span></label>
       <button class="btn btn--primary" type="submit" data-t="y_kod_olustur"></button>
     </form>
@@ -77,6 +77,24 @@
   <section class="y-kart" aria-labelledby="h-bekleyen">
     <h2 id="h-bekleyen" data-t="y_kodlar_baslik"></h2>
     <table class="y-tablo"><thead><tr><th data-t="y_kimin_icin"></th><th data-t="y_yetki"></th><th data-t="y_kod_bitis"></th><th data-t="y_kullanim"></th><th></th></tr></thead><tbody id="t-kod"></tbody></table>
+  </section>
+
+  <section class="y-kart" aria-labelledby="h-komut">
+    <h2 id="h-komut" data-t="y_komut_baslik"></h2>
+    <p class="alt" data-t="y_komut_alt"></p>
+    <form id="komut-form" class="y-form">
+      <label class="alan"><span class="alan-etiket" data-t="y_komut_ad"></span><input id="km-ad" maxlength="40" data-ph="y_komut_ad_ph" required></label>
+      <label class="alan"><span class="alan-etiket" data-t="y_komut_tur"></span>
+        <select id="km-tur">
+          <option value="kombo" data-t="y_komut_tur_kombo"></option>
+          <option value="klasor" data-t="y_komut_tur_klasor"></option>
+          <option value="komut" data-t="y_komut_tur_komut"></option>
+        </select>
+      </label>
+      <label class="alan"><span class="alan-etiket" data-t="y_komut_deger"></span><input id="km-deger" maxlength="300" data-ph="y_komut_deger_ph" required></label>
+      <button class="btn btn--primary" type="submit" data-t="y_komut_ekle"></button>
+    </form>
+    <table class="y-tablo"><thead><tr><th data-t="y_komut_ad"></th><th data-t="y_komut_tur"></th><th data-t="y_komut_deger"></th><th></th></tr></thead><tbody id="t-komut"></tbody></table>
   </section>
 
   <section class="y-kart" aria-labelledby="h-kayit">

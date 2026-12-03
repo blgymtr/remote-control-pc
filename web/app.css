@@ -193,7 +193,31 @@ output { color: var(--accent); font: 400 12px/1 var(--font-mono); }
 .dosya-yol { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; }
 .dosya-yol-metin { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
   font: 400 12px/1 var(--font-mono); color: var(--muted); }
+.dosya-arac { display: flex; gap: 6px; margin: 0 0 8px; }
+.dosya-arac input { flex: 1; min-width: 0; min-height: 38px !important; padding: 0 10px !important; font-size: 14px !important; }
+.dosya-arac .tus { flex: none; min-height: 38px; padding: 0 12px; }
 .dosya-liste { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+
+/* ---------- sistem / güç / pano / komutlar paneli ---------- */
+#d-sistem[aria-expanded=true] { border-color: var(--accent); color: var(--accent); }
+.sis-izgara { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; margin: 0 0 16px; }
+.sis-kart { padding: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); }
+.sis-kart span { display: block; font: 500 11px/1 var(--font-text); color: var(--muted); margin-bottom: 6px; }
+.sis-kart strong { display: block; font: 400 13px/1.2 var(--font-mono); color: var(--ink); }
+.sis-bolum { margin: 16px 0 0; padding-top: 14px; border-top: 1px solid var(--line); }
+.pano-metin { width: 100%; min-height: 58px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line-strong);
+  border-radius: var(--r); font: 400 14px/1.4 var(--font-text); resize: vertical; outline: none; }
+.pano-metin:focus { border-color: var(--accent); }
+.pano-dugmeler { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 6px; }
+.tus--vurgu { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 500; }
+.tus--tehlike { border-color: color-mix(in oklab, var(--danger) 55%, transparent); color: var(--danger); }
+.komut-izgara { display: flex; flex-wrap: wrap; gap: 6px; }
+.komut-izgara .tus { min-height: 40px; padding: 0 12px; }
+.komut-izgara .bos { margin: 0; color: var(--muted); font-size: 13px; }
+.guc-zamanli { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.guc-zamanli .tus { min-height: 36px; padding: 0 10px; }
+.guc-etiket { font-size: 12px; color: var(--muted); margin-right: 4px; }
+.guc-durum { margin: 8px 0 0; color: var(--warn); font: 400 12px/1.3 var(--font-mono); }
 .dosya-liste li { border-bottom: 1px solid var(--line); }
 .dosya-liste button, .dosya-liste a { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; padding: 6px 2px;
   background: none; border: 0; color: var(--ink); font: 400 14px/1.3 var(--font-text); text-align: left; text-decoration: none; cursor: pointer; }
